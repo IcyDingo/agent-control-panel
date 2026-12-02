@@ -31,6 +31,8 @@ import { parseClaudeAuth, parseGhAuth, claudeLoginCommand, loginScript, LOGIN_ER
 import { migrateFolders } from './migrate.mjs';
 import { createStore, countOnly, repoKey, slugId, PROVIDERS, OPENCODE } from './workspaces.mjs';
 import { createIssues, phaseNow } from './issues.mjs';
+import { createDrafts } from './drafts.mjs';
+import { goalFromTool, partsFromTool } from './toolbox.mjs';
 import { sanitizeGlue, mergeGlue } from './glue-prefs.mjs';
 import * as daemon from './daemon.mjs';
 import { terminalCommand } from './terminal.mjs';
@@ -1867,6 +1869,8 @@ function claimSpaces(wsId) {
 // recorded, and when a pull request from one of them merges the item is done (GitHub's poller keeps following those
 // branches after the agent has left the board).
 const issues = createIssues({ file: path.join(dataDir, 'issues.json') });
+/** Goals and parts agents proposed through the toolbox, until the owner creates or dismisses them on Home. */
+const drafts = createDrafts({ file: path.join(dataDir, 'drafts.json') });
 const issueIn = (wsId, id) => issues.list(wsId).find((x) => x.id === String(id ?? '')) ?? null;
 const ISSUE_GONE = { ok: false, error: 'That goal is gone.' }, ITEM_GONE = { ok: false, error: 'That part is gone.' };
 /** What an agent picking up an item is told: the item and its own note, which issue it is part of, and that issue's
@@ -1944,8 +1948,27 @@ const issueRoutes = {
   /** `{ title, notes, phases?, items: [{ text, note, phase? }] }`: a goal, its context, its phases and its parts from
    *  pasted text (HomeBoard.pastedGoal), made in one go. */
   import(b, c) {
-    const r = issues.createMany(c.focus, [{ title: b?.title, notes: b?.notes, phases: b?.phases, items: b?.items }]);
+    // From a proposal (`draft`): the goal keeps the repository it was planned in, and the proposal goes.
+    const d = typeof b?.draft === 'string' ? drafts.list(c.focus).find((x) => x.id === b.draft && x.kind === 'goal') : null;
+    if (b?.draft != null && !d) return { ok: false, error: 'That proposal is gone.' };
+    const folder = d ? gitPlace(d.from?.folder)?.repo ?? null : null;
+    const r = issues.createMany(c.focus, [{ title: b?.title, notes: b?.notes, phases: b?.phases, items: b?.items, folder }]);
+    if (r.ok && d) drafts.drop(c.focus, d.id);
     return nudged(r.ok ? { ok: true, id: r.ids[0] } : r);
+  },
+  /** `{ id }`: a proposal (a goal or parts) dismissed. */
+  'draft/dismiss': (b, c) => nudged(drafts.drop(c.focus, String(b?.id ?? ''))),
+  /** `{ id }`: proposed parts added to their goal, into the phase named (the current one when it is gone). */
+  'draft/parts'(b, c) {
+    const d = drafts.list(c.focus).find((x) => x.id === String(b?.id ?? '') && x.kind === 'parts');
+    if (!d) return { ok: false, error: 'That proposal is gone.' };
+    const i = issueIn(c.focus, d.issue);
+    if (!i) return ISSUE_GONE;
+    if (i.items.length + d.parts.length > 50) return { ok: false, error: 'A goal has at most 50 parts.' };
+    const phase = i.phases.some((p) => p.id === d.phase) ? d.phase : undefined;
+    for (const p of d.parts) { const r = issues.addItem(c.focus, i.id, p.text, { note: p.note, phase }); if (!r.ok) return nudged(r); }
+    drafts.drop(c.focus, d.id);
+    return nudged({ ok: true });
   },
   /** `{ text }`: messy pasted text sorted into one goal and its parts by one tool-less `claude -p`, on this workspace's
    *  default Claude login. Nothing is made: the goal goes back to the page, which shows it as text to check first. */
@@ -2081,6 +2104,75 @@ const issueRoutes = {
     feed('launched', null, `You picked up "${it.text.slice(0, 80)}".`, c.focus);
     broadcast();
     return { ok: true, id: r.id ?? null };
+  },
+};
+// ---------------------------------------------------------------- Glue's toolbox (glue-tools.mjs)
+
+/** Where the toolbox keys are kept: login id → the hash of its key (the key itself is in that login's own Claude
+ *  config, where Claude Code starts the toolbox with it). */
+const TOOLBOX_FILE = path.join(dataDir, 'toolbox.json');
+function toolboxKeys() {
+  try { const v = JSON.parse(small(TOOLBOX_FILE, 65536)); return v?.keys && typeof v.keys === 'object' ? v.keys : {}; } catch { return {}; }
+}
+/** The login a toolbox key is for, or null. */
+function toolboxLogin(key) {
+  if (typeof key !== 'string' || key.length < 32) return null;
+  const h = keyHashOf(key), id = Object.entries(toolboxKeys()).find(([, v]) => v === h)?.[0] ?? null;
+  return id && L.has(id) ? id : null;
+}
+/** A goal as the toolbox finds it: by its id, or its title (case aside). */
+const toolGoal = (wsId, v) => { const k = String(v ?? '').trim(); return issues.list(wsId).find((x) => x.id === k) ?? issues.list(wsId).find((x) => x.title.toLowerCase() === k.toLowerCase()) ?? null; };
+const partState = (it) => (it.state === 'done' ? 'done' : it.state === 'working' ? 'being worked on' : 'to do');
+function phaseWords(i) {
+  if (!i.phases.length) return '';
+  const cur = phaseNow(i), at = i.phases.findIndex((p) => p.id === cur);
+  return cur ? ` · phase ${at + 1} of ${i.phases.length}: ${i.phases[at].title}` : ' · every phase done';
+}
+/** What each toolbox verb does, for a login's call placed in workspace `ws`, from folder `cwd`. Proposals are drafts. */
+const TOOLBOX = {
+  propose_goal(b, { ws, cwd }) {
+    const r = goalFromTool(b);
+    if (!r.ok) return r;
+    drafts.add(ws, { kind: 'goal', from: { folder: cwd, name: cwd ? path.basename(cwd) : '' }, goal: r.goal });
+    broadcast();
+    const n = r.goal.items.length, ph = r.goal.phases?.length ?? 0;
+    return { ok: true, text: `Proposed "${r.goal.title}" (${ph ? `${ph} phases, ` : ''}${n} part${n === 1 ? '' : 's'}). The owner sees it on Home in Glue, in ${wsView(ws).name}, and creates it with a click. It is not a goal until then.` };
+  },
+  propose_parts(b, { ws, cwd }) {
+    const i = toolGoal(ws, b?.goal);
+    if (!i) return { ok: false, error: 'There is no such goal here. list_goals shows them.' };
+    const r = partsFromTool(b?.parts);
+    if (!r.ok) return r;
+    let phase = null;
+    if (b?.phase != null && String(b.phase).trim()) {
+      phase = i.phases.find((p) => p.title.toLowerCase() === String(b.phase).trim().toLowerCase())?.id ?? null;
+      if (!phase) return { ok: false, error: i.phases.length ? `It has no phase called that. Its phases: ${i.phases.map((p) => p.title).join(', ')}.` : 'It has no phases.' };
+    }
+    drafts.add(ws, { kind: 'parts', from: { folder: cwd, name: cwd ? path.basename(cwd) : '' }, issue: i.id, phase, parts: r.parts });
+    broadcast();
+    return { ok: true, text: `Proposed ${r.parts.length} part${r.parts.length === 1 ? '' : 's'} for "${i.title}". The owner adds them on that goal's page with a click. They are not parts until then.` };
+  },
+  list_goals(b, { ws }) {
+    const list = issues.list(ws);
+    if (!list.length) return { ok: true, text: `There are no goals in ${wsView(ws).name} yet.` };
+    return { ok: true, text: [`Goals in ${wsView(ws).name}:`, ...list.map((i) => {
+      const done = i.items.filter((x) => x.state === 'done').length;
+      return `- ${i.title} (id ${i.id}): ${done} of ${i.items.length} parts done${phaseWords(i)}`;
+    })].join('\n') };
+  },
+  read_goal(b, { ws }) {
+    const i = toolGoal(ws, b?.goal);
+    if (!i) return { ok: false, error: 'There is no such goal here. list_goals shows them.' };
+    const part = (it) => `  [${partState(it)}] ${it.text}${it.note ? `\n      ${it.note.replace(/\n/g, '\n      ')}` : ''}`;
+    const cur = phaseNow(i);
+    const body = i.phases.length
+      ? i.phases.flatMap((p, k) => {
+        const its = i.items.filter((x) => x.phase === p.id), state = p.id === cur ? 'now' : its.length && its.every((x) => x.state === 'done') ? 'done' : 'later';
+        return [`Phase ${k + 1}: ${p.title} (${state})`, ...its.map(part)];
+      })
+      : ['Parts:', ...i.items.map(part)];
+    const files = [...i.files, ...i.items.flatMap((x) => x.files)].map((f) => f.name);
+    return { ok: true, text: [`${i.title} (id ${i.id})`, i.notes ? `Context:\n${i.notes}` : 'No context.', ...body, files.length ? `Files: ${files.join(', ')}` : null].filter(Boolean).join('\n') };
   },
 };
 /** A launch from the form for an item (`body.issue`): forced into a worktree of its own, before it runs. */
@@ -4510,6 +4602,7 @@ function snapshot(wsId) {
     workspace: wsView(wsId), workspaces: wsOrder().map((id) => ({ ...wsView(id), waiting: waitingOf(id) })),
     spaces: store.spacesOf(wsId), // this workspace's only: a space's name never reaches another workspace's page
     issues: issues.list(wsId), // this workspace's only, as its spaces
+    drafts: drafts.list(wsId), // what agents proposed here, through the toolbox
     oldVersions: oldVersions.filter((o) => o.ws === wsId).map(({ ws: _, ...o }) => ({ ...o, shown: true })),
     sessions: [...sessions.values()].filter((s) => s.ws === wsId).map((whole) => {
       const { spawns, hereCwd, rosterCwd, ranCwd, editTops, ocStatus: _ocs, ocRead: _ocr, ...s } = whole, { ask, mismatch } = sortOf(whole);
@@ -4589,6 +4682,23 @@ async function handle(req, res) {
   if (!HOSTS.has(req.headers.host)) return send(res, 421, { error: 'wrong host' });
   let url;
   try { url = new URL(req.url, 'http://127.0.0.1'); } catch { return send(res, 400, { error: 'bad url' }); }
+
+  // Glue's toolbox (glue-tools.mjs), in any Claude Code session of a login it was registered in, posts here with that
+  // login's key and its session's folder. The call is placed as that login's sessions are (wsFor): never into a
+  // workspace that doesn't use the login, whatever folder it names. Not a browser: one with an Origin is refused.
+  if (url.pathname.startsWith('/tools/')) {
+    if (req.method !== 'POST' || req.headers.origin) return send(res, 403, { ok: false, error: 'tools only' });
+    const login = toolboxLogin(req.headers['x-glue-tools-key']);
+    if (!login) return send(res, 403, { ok: false, error: 'Glue does not know this toolbox. Restart the session; if it stays this way, open Glue once so it can set the toolbox up again.' });
+    const verb = url.pathname.slice(7), fn = Object.hasOwn(TOOLBOX, verb) ? TOOLBOX[verb] : null;
+    if (!fn) return send(res, 404, { ok: false, error: 'Glue has no such tool.' });
+    let body;
+    try { body = await readBody(req); } catch { return send(res, 400, { ok: false, error: 'That was not something Glue could read.' }); }
+    const cwd = typeof body?.cwd === 'string' && path.isAbsolute(body.cwd) ? body.cwd : null;
+    const ws = wsFor({ sessionId: '', cwd, login });
+    if (!ws || !W.has(ws) || !store.usersOf(login).includes(ws)) return send(res, 200, { ok: false, error: 'No workspace in Glue uses this Claude login.' });
+    try { return send(res, 200, fn(body, { ws, cwd })); } catch (e) { return send(res, 200, { ok: false, error: String(e?.message ?? e) }); }
+  }
 
   // A main agent's tools (glue-mcp.mjs) post here, with the key of their space. Not a browser: one with an Origin is
   // refused, as for hooks. The page's token opens nothing here, and this key opens nothing else.

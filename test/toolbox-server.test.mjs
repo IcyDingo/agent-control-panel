@@ -1,0 +1,155 @@
+// Glue's toolbox end to end: the real server on a throwaway home with two Claude logins, each its own workspace. A
+// toolbox call (what glue-tools.mjs posts) carries its login's key and its session's folder; Glue places it the way it
+// places that login's sessions, keeps a proposal as a draft on Home, and never lets a login reach a workspace that
+// doesn't use it. Run with `npm test`. Starts the server on a spare port.
+import { test, after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import net from 'node:net';
+const freePort = () => new Promise((r) => { const s = net.createServer().listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => r(port)); }); });
+
+const SERVER = fileURLToPath(new URL('../server.mjs', import.meta.url));
+const PORT = await freePort();
+const BASE = `http://127.0.0.1:${PORT}`;
+const home = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-toolbox-'));
+const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// Two checkouts: shop (unsorted: the default login's home takes it) and books (sorted into the contract workspace).
+const repoAt = (name) => {
+  const dir = path.join(home, 'code', name);
+  fs.mkdirSync(path.join(dir, '.git'), { recursive: true });
+  fs.writeFileSync(path.join(dir, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+  fs.writeFileSync(path.join(dir, '.git', 'config'), `[remote "origin"]\n\turl = git@github.com:o/${name}.git\n`);
+  return dir;
+};
+const shop = repoAt('shop'), books = repoAt('books'), scratch = path.join(home, 'scratch');
+fs.mkdirSync(scratch, { recursive: true });
+for (const dir of ['.claude', '.claude-contract']) {
+  fs.mkdirSync(path.join(home, dir, 'projects'), { recursive: true });
+  fs.writeFileSync(path.join(home, dir, 'settings.json'), '{}');
+}
+
+const calls = path.join(home, 'claude-calls.log');
+const bin = path.join(home, 'bin');
+fs.mkdirSync(bin);
+fs.writeFileSync(path.join(bin, 'claude'), `#!${process.execPath}
+const fs = require('fs'), path = require('path');
+const a = process.argv.slice(2), cfg = process.env.CLAUDE_CONFIG_DIR ?? null;
+if (a[0] === 'agents') { process.stdout.write('[]'); process.exit(0); }
+fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ args: a, env: cfg }) + '\\n');
+if (a[0] === 'auth') { console.log('{}'); process.exit(0); }
+process.exit(1);
+`, { mode: 0o755 });
+
+const prefs = path.join(home, 'panel', 'prefs.json');
+fs.mkdirSync(path.dirname(prefs));
+fs.writeFileSync(prefs, JSON.stringify({ profile: 'default', glue: { notify: { requests: false, ci: false, watcher: false }, followUps: false } }));
+fs.writeFileSync(path.join(home, 'panel', 'watcher.json'), JSON.stringify({ v: 1, enabled: false }));
+// The default login's toolbox key, as Glue keeps it (a hash). The contract login has none.
+const KEY = crypto.randomBytes(32).toString('hex');
+fs.writeFileSync(path.join(home, 'panel', 'toolbox.json'), JSON.stringify({ v: 1, keys: { default: crypto.createHash('sha256').update(KEY).digest('hex') } }));
+const toolKey = () => KEY;
+
+const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('CLAUDE') && !k.startsWith('ACP_')));
+const server = spawn(process.execPath, [SERVER], { env: { ...env, HOME: home, PATH: `${bin}:${env.PATH}`, ACP_PORT: String(PORT), ACP_PREFS: prefs, ACP_GITHUB: 'off' }, stdio: ['ignore', 'pipe', 'pipe'] });
+process.on('exit', () => { try { server.kill(); } catch {} });
+let log = '';
+server.stdout.on('data', (d) => { log += d; });
+server.stderr.on('data', (d) => { log += d; });
+await new Promise((resolve, reject) => {
+  const t = setTimeout(() => reject(new Error('server did not start: ' + log)), 10_000);
+  server.stdout.on('data', () => { if (log.includes(BASE)) { clearTimeout(t); resolve(); } });
+  server.on('exit', () => reject(new Error('server exited: ' + log)));
+});
+after(async () => { if (server.exitCode === null && server.signalCode === null) await new Promise((r) => { server.once('exit', r); server.kill(); }); fs.rmSync(home, { recursive: true, force: true }); });
+const token = (await (await fetch(BASE + '/')).text()).match(/[0-9a-f]{48}/)[0];
+
+/** A page: its stream (so it has an id), shown workspace `ws`. */
+async function page(ws) {
+  const client = crypto.randomBytes(8).toString('hex'), c = new AbortController();
+  const r = await fetch(`${BASE}/events?t=${token}&c=${client}`, { signal: c.signal });
+  const reader = r.body.getReader();
+  let buf = '';
+  (async () => { try { for (;;) { const { value, done } = await reader.read(); if (done) break; buf += Buffer.from(value).toString(); } } catch {} })();
+  const call = (p, body) => fetch(BASE + p, { method: 'POST', headers: { 'content-type': 'application/json', origin: BASE, 'x-acp-token': token, 'x-acp-client': client }, body: JSON.stringify(body ?? {}) })
+    .then(async (x) => ({ status: x.status, ...(await x.json()) }));
+  if (ws !== 'default') assert.equal((await call('/api/workspace/focus', { ws })).ok, true);
+  const latest = () => { const all = [...buf.matchAll(/^data: (.*)$/gm)]; return all.length ? JSON.parse(all.at(-1)[1]) : null; };
+  return { call, latest, close: () => c.abort() };
+}
+/** A toolbox call, as glue-tools.mjs makes it. */
+const tool = (verb, args, { key = toolKey(), origin } = {}) => fetch(`${BASE}/tools/${verb}`, { method: 'POST',
+  headers: { 'content-type': 'application/json', ...(key ? { 'x-glue-tools-key': key } : {}), ...(origin ? { origin } : {}) }, body: JSON.stringify(args) })
+  .then(async (x) => ({ status: x.status, ...(await x.json().catch(() => ({}))) }));
+async function until(fn, ms = 8000) { for (const end = Date.now() + ms; Date.now() < end; await pause(120)) { const v = await fn(); if (v) return v; } return null; }
+
+const D = await page('default'), C = await page('contract');
+// books belongs to the contract workspace.
+assert.equal((await C.call('/api/workspace/assign', { key: 'gh:o/books', ws: ['contract'] })).ok, true);
+after(() => { D.close(); C.close(); });
+
+test('propose_goal keeps a draft on Home; Create from it makes the goal in its folder and drops the draft', async () => {
+  const r = await tool('propose_goal', { cwd: shop, title: 'Signup flow', context: 'Why.', phases: [{ title: 'Design', parts: [{ text: 'Wireframes' }] }, { title: 'Build', parts: [{ text: 'API' }] }] });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.match(r.text, /Home/);
+  assert.doesNotMatch(r.text, /created|made the goal/i, 'it never says the goal exists');
+  const snap = await until(() => (D.latest()?.drafts ?? []).length && D.latest());
+  const d = snap.drafts[0];
+  assert.deepEqual([d.kind, d.goal.title, d.goal.phases, d.from.folder, d.from.name], ['goal', 'Signup flow', ['Design', 'Build'], shop, 'shop']);
+  assert.deepEqual(C.latest()?.drafts ?? [], [], 'not in the other workspace');
+  const made = await D.call('/api/issue/import', { ...d.goal, draft: d.id });
+  assert.equal(made.ok, true, JSON.stringify(made));
+  const g = await until(() => D.latest()?.issues?.find((x) => x.id === made.id));
+  assert.equal(g.folder, shop, 'its first pick-up starts where it was planned');
+  assert.deepEqual(g.phases.map((p) => p.title), ['Design', 'Build']);
+  assert.ok(await until(() => !(D.latest()?.drafts ?? []).some((x) => x.id === d.id)), 'the draft is gone');
+});
+
+test('a call without the key, with another key, or from a browser is refused', async () => {
+  assert.equal((await tool('list_goals', { cwd: shop }, { key: null })).status, 403);
+  assert.equal((await tool('list_goals', { cwd: shop }, { key: 'f'.repeat(64) })).status, 403);
+  assert.equal((await tool('list_goals', { cwd: shop }, { origin: BASE })).status, 403);
+  assert.equal((await tool('nope', { cwd: shop })).status, 404);
+});
+
+test('the seal: a login\'s call never reaches a workspace that does not use it, whatever folder it names', async () => {
+  const theirs = await C.call('/api/issue/create', { title: 'Contract secret goal' });
+  assert.equal(theirs.ok, true);
+  const listed = await tool('list_goals', { cwd: books });
+  assert.equal(listed.ok, true);
+  assert.match(listed.text, /Signup flow/, 'its own workspace: the login\'s home');
+  assert.doesNotMatch(listed.text, /Contract secret goal/);
+  assert.equal((await tool('read_goal', { cwd: books, goal: theirs.id })).ok, false);
+  const p = await tool('propose_goal', { cwd: books, title: 'From books', parts: [{ text: 'x' }] });
+  assert.equal(p.ok, true);
+  assert.ok(await until(() => (D.latest()?.drafts ?? []).some((x) => x.goal?.title === 'From books')), 'lands in the login\'s home');
+  assert.ok(!(C.latest()?.drafts ?? []).some((x) => x.goal?.title === 'From books'));
+  const s = await tool('list_goals', { cwd: scratch });
+  assert.equal(s.ok, true, 'a folder in no repository works too');
+});
+
+test('read_goal and propose_parts: parts land on their goal as a draft, and Add puts them in the current phase', async () => {
+  const g = D.latest().issues.find((x) => x.title === 'Signup flow');
+  const read = await tool('read_goal', { cwd: shop, goal: 'signup flow' });
+  assert.equal(read.ok, true, JSON.stringify(read));
+  assert.match(read.text, /Why\./);
+  assert.match(read.text, /Design/);
+  assert.match(read.text, /Wireframes/);
+  assert.equal((await tool('propose_parts', { cwd: shop, goal: g.id, phase: 'Nope', parts: [{ text: 'x' }] })).ok, false, 'an unknown phase');
+  const r = await tool('propose_parts', { cwd: shop, goal: g.id, parts: [{ text: 'Copy', note: 'short' }] });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  const d = (await until(() => (D.latest()?.drafts ?? []).find((x) => x.kind === 'parts')));
+  assert.equal(d.issue, g.id);
+  assert.equal((await D.call('/api/issue/draft/parts', { id: d.id })).ok, true);
+  const after = await until(() => { const x = D.latest()?.issues?.find((y) => y.id === g.id); return x?.items.some((y) => y.text === 'Copy') && x; });
+  assert.equal(after.items.find((y) => y.text === 'Copy').phase, after.phases[0].id, 'the current phase');
+  assert.equal(after.items.find((y) => y.text === 'Copy').note, 'short');
+  const other = (D.latest().drafts ?? []).find((x) => x.goal?.title === 'From books');
+  assert.equal((await D.call('/api/issue/draft/dismiss', { id: other.id })).ok, true);
+  assert.equal((await C.call('/api/issue/draft/dismiss', { id: other.id })).ok, false, 'another workspace\'s');
+});
