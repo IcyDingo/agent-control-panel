@@ -199,3 +199,66 @@ test('createMany: pasted goals with their parts, all or none, kept across a rest
   assert.equal(s.createMany('w', 'nope').ok, false);
   assert.equal(s.list('w').length, 3);
 });
+
+test('createMany keeps a goal\'s notes and each part\'s note', () => {
+  const { file, s } = mk();
+  const r = s.createMany('w', [{ title: 'BPA', notes: 'why', items: [{ text: 'Option 1', note: 'template' }, 'Option 2'] }]);
+  assert.equal(r.ok, true, JSON.stringify(r));
+  const g = createIssues({ file }).list('w')[0];
+  assert.equal(g.notes, 'why');
+  assert.deepEqual(g.items.map((y) => [y.text, y.note]), [['Option 1', 'template'], ['Option 2', '']]);
+  assert.equal(s.createMany('w', [{ title: 'x', notes: 'n'.repeat(4001) }]).ok, false, 'notes are 4000 at most');
+  assert.equal(s.createMany('w', [{ title: 'x', items: [{ text: 'p', note: 'n'.repeat(1001) }] }]).ok, false, 'a part note is 1000 at most');
+  assert.equal(s.createMany('w', [{ title: 'x', items: [{ note: 'no text' }] }]).ok, false);
+  assert.equal(s.list('w').length, 1);
+});
+
+test('tidy replaces only the to-do parts, where the first one was, and keeps everything else', () => {
+  const { file, s } = mk();
+  const id = s.createMany('w', [{ title: 'Goal', notes: 'old', items: ['d', 'a', 'w', 'b', 'c'] }]).ids[0];
+  const [d, a, w, b, c] = s.list('w')[0].items.map((y) => y.id);
+  s.tick('w', id, d, true);
+  s.startItem('w', id, w, 'b0000001');
+  const fa = s.addFile('w', id, a, { name: 'a.png', size: 1 }).id, fb = s.addFile('w', id, b, { name: 'b.png', size: 2 }).id;
+  const before = createIssues({ file }).list('w')[0]; // as read back from disk, like the one it is compared with
+  const r = s.tidy('w', id, { notes: 'new', items: [{ text: 'AB', note: 'n', from: [a, b] }, { text: 'C', note: '', from: [c] }] });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  const g = createIssues({ file }).list('w')[0];
+  assert.deepEqual(g.items.map((y) => y.text), ['d', 'AB', 'C', 'w'], 'the tidied parts together, where the first to-do part was');
+  const ab = g.items[1];
+  assert.deepEqual([ab.state, ab.note, ab.files.map((f) => f.id)], ['todo', 'n', [fa, fb]]);
+  assert.deepEqual(g.items[0], before.items[0], 'a done part is untouched');
+  assert.deepEqual(g.items[3], before.items[2], 'a working part is untouched');
+  assert.equal(g.notes, 'old\n\nnew');
+  assert.equal(s.tidy('w', id, { notes: '', items: [{ text: 'All', note: '', from: [ab.id, g.items[2].id] }] }).ok, true);
+  assert.equal(s.list('w')[0].notes, 'old\n\nnew', 'no new context leaves the notes as they were');
+});
+
+test('tidy refuses what would lose a part or touch one that is not to do, and changes nothing then', () => {
+  const { s } = mk();
+  const id = s.createMany('w', [{ title: 'Goal', items: ['a', 'b', 'w'] }]).ids[0];
+  const [a, b, w] = s.list('w')[0].items.map((y) => y.id);
+  s.startItem('w', id, w, 'b0000002');
+  const before = JSON.stringify(s.list('w'));
+  const no = (items) => { const r = s.tidy('w', id, { notes: 'x', items }); assert.equal(r.ok, false, JSON.stringify(items)); assert.equal(JSON.stringify(s.list('w')), before); return r; };
+  assert.match(no([{ text: 'A', note: '', from: [a] }]).error, /left out/);
+  no([{ text: 'AW', note: '', from: [a, w] }, { text: 'B', note: '', from: [b] }]);
+  no([{ text: 'A', note: '', from: [a, 'zzzzzzzz'] }, { text: 'B', note: '', from: [b] }]);
+  no([{ text: 'A', note: '', from: [a, b] }, { text: 'B', note: '', from: [b] }]);
+  no([]);
+  no([{ text: 'x'.repeat(301), note: '', from: [a, b] }]);
+  no([{ text: 'AB', note: '', from: [] }, { text: 'C', note: '', from: [a, b] }]);
+  assert.equal(s.tidy('w', 'nope', { notes: '', items: [] }).ok, false);
+});
+
+test('tidy refuses a merge whose parts hold more files together than a part may keep, rather than losing some', () => {
+  const { s } = mk();
+  const id = s.createMany('w', [{ title: 'Goal', items: ['a', 'b'] }]).ids[0];
+  const [a, b] = s.list('w')[0].items.map((y) => y.id);
+  for (let k = 0; k < 15; k++) { s.addFile('w', id, a, { name: `a${k}.png`, size: 1 }); s.addFile('w', id, b, { name: `b${k}.png`, size: 1 }); }
+  const before = JSON.stringify(s.list('w'));
+  const r = s.tidy('w', id, { notes: '', items: [{ text: 'AB', note: '', from: [a, b] }] });
+  assert.equal(r.ok, false);
+  assert.match(r.error, /more than 20 files/);
+  assert.equal(JSON.stringify(s.list('w')), before);
+});

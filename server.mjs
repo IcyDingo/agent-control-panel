@@ -24,7 +24,7 @@ import { UNTRUSTED, trustKey, isTrusted, trustScript } from './trust.mjs';
 import { prefsPath } from './cli.mjs';
 import { createGithub, slugOf } from './github.mjs';
 import { createOverseer, migrateFrom, chatLines, saidKey, MODELS as OVERSEER_MODELS, OC_PREFIX as OVERSEER_OC,
-  overseerArgs, readSort, sortPrompt, SORT_MODEL, SORT_MS, SORT_SCHEMA, SORT_SYSTEM, SORT_TEXT_MAX } from './overseer.mjs';
+  overseerArgs, readSort, sortPrompt, SORT_MODEL, SORT_MS, SORT_SCHEMA, SORT_SYSTEM, SORT_TEXT_MAX, readTidy, tidyPrompt, TIDY_SCHEMA, TIDY_SYSTEM } from './overseer.mjs';
 import { createMains, mainBrief, workerTask, stateWord, flat as flatText } from './mains.mjs';
 import { createWatcher } from './watcher.mjs';
 import { parseClaudeAuth, parseGhAuth, claudeLoginCommand, loginScript, LOGIN_ERROR } from './setup.mjs';
@@ -1933,9 +1933,10 @@ function issueFolder(wsId, i) {
 }
 const issueRoutes = {
   create: (b, c) => nudged(issues.create(c.focus, b?.title)),
-  /** `{ title, items }`: a goal and its parts from pasted text (HomeBoard.pastedGoal), made in one go. */
+  /** `{ title, notes, items: [{ text, note }] }`: a goal, its context and its parts from pasted text
+   *  (HomeBoard.pastedGoal), made in one go. */
   import(b, c) {
-    const r = issues.createMany(c.focus, [{ title: b?.title, items: b?.items }]);
+    const r = issues.createMany(c.focus, [{ title: b?.title, notes: b?.notes, items: b?.items }]);
     return nudged(r.ok ? { ok: true, id: r.ids[0] } : r);
   },
   /** `{ text }`: messy pasted text sorted into one goal and its parts by one tool-less `claude -p`, on this workspace's
@@ -1951,6 +1952,38 @@ const issueRoutes = {
       { input: sortPrompt(text), timeout: SORT_MS, env: envOf(login) });
     const out = readSort(r);
     return out.ok ? { ok: true, goal: out.value } : out;
+  },
+  /** `{ issue }`: Claude's proposal for tidying a goal's to-do parts, `{ title, notes, items: [{ text, note, from:
+   *  [item ids] }] }`. Nothing changes: the page shows it, and tidy/apply makes it. */
+  async tidy(b, c) {
+    const i = issueIn(c.focus, b?.issue);
+    if (!i) return ISSUE_GONE;
+    const todo = i.items.filter((x) => x.state === 'todo');
+    if (todo.length < 2) return { ok: false, error: 'There is nothing to tidy: it has fewer than two parts to do.' };
+    const login = defaultLogin(c.focus);
+    if (!login) return { ok: false, error: 'This workspace has no Claude login to ask.' };
+    const r = await askModel(overseerArgs({ id: crypto.randomUUID(), model: SORT_MODEL, system: TIDY_SYSTEM, schema: TIDY_SCHEMA }),
+      { input: tidyPrompt({ title: i.title, notes: i.notes, parts: todo }), timeout: SORT_MS, env: envOf(login) });
+    const out = readTidy(r, todo.length);
+    if (!out.ok) return out;
+    const { title, notes, items } = out.value;
+    return { ok: true, proposal: { title, notes, items: items.map((x) => ({ ...x, from: x.from.map((k) => todo[k].id) })) } };
+  },
+  /** `{ issue, proposal }`: make a tidy proposal: its parts replace the to-do parts, its context is added, and its
+   *  title replaces the goal's when it differs. All or nothing. */
+  'tidy/apply'(b, c) {
+    const i = issueIn(c.focus, b?.issue), p = b?.proposal;
+    if (!i) return ISSUE_GONE;
+    if (!p || typeof p !== 'object') return { ok: false, error: 'There is no tidied goal to apply.' };
+    // A part whose agent is starting is still to do until its launch returns: replacing it would leave that agent
+    // working on a part that is gone.
+    if (i.items.some((x) => itemsPicking.has(`${c.focus}\0${x.id}`))) return { ok: false, error: 'A part is being picked up. Try again in a moment.' };
+    const title = typeof p.title === 'string' ? p.title.trim() : '';
+    if (title && title !== i.title && title.length > 120) return { ok: false, error: 'A title is at most 120 characters.' };
+    const r = issues.tidy(c.focus, i.id, { notes: p.notes, items: p.items });
+    if (!r.ok) return r;
+    if (title && title !== i.title) issueRoutes.rename({ id: i.id, title }, c);
+    return nudged(r);
   },
   rename(b, c) {
     const r = issues.rename(c.focus, String(b?.id ?? ''), b?.title);

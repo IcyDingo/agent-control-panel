@@ -4,6 +4,8 @@
 text locally, with a "Let Claude sort it" button for messy text, and always a preview before anything is made.
 **Changed the same day:** "the goal text box should only be for one goal and then creating it subparts - not many
 goals". The first version (#128) split text into many goals; this one makes exactly one.
+**Changed 2026-12-02:** list lines are parts, other lines the goal's context, prose goes to Claude by itself, and a
+goal page has Tidy parts. See `2026-12-02-goal-context-and-tidy-design.md`.
 
 ## What it is
 - Home's goal head has **Paste a goal** next to **+ New goal**. It opens a box: a textarea (paste, type or drop a

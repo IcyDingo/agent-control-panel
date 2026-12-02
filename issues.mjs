@@ -75,6 +75,14 @@ export function createIssues({ file, now = Date.now } = {}) {
   const fresh = (list) => { let id; do id = newId(); while (list.some((x) => x.id === id)); return id; };
   const titleOf = (v) => { const t = line(v); return !t ? no('A goal needs a title.') : t.length > TITLE_MAX ? no(`A title is at most ${TITLE_MAX} characters.`) : { ok: true, t }; };
   const textOf = (v) => { const t = line(v); return !t ? no('A part needs some text.') : t.length > TEXT_MAX ? no(`A part is at most ${TEXT_MAX} characters.`) : { ok: true, t }; };
+  /** A part from pasted or sorted text: a string, or `{ text, note }`. */
+  const partOf = (v) => {
+    const p = textOf(typeof v === 'string' ? v : v?.text);
+    if (!p.ok) return p;
+    const note = typeof v === 'string' ? '' : notesOf(v?.note);
+    return note.length > NOTE_MAX ? no(`A note is at most ${NOTE_MAX.toLocaleString('en')} characters.`) : { ok: true, t: p.t, note };
+  };
+  const newItem = (items, text, note = '', files = []) => ({ id: fresh(items), text, state: 'todo', sessionId: null, launchId: null, branches: [], doneBy: null, pr: null, doneAt: 0, at: now(), note, files });
   const NOISSUE = no('That goal is gone.'), NOITEM = no('That part is gone.');
 
   return {
@@ -99,19 +107,67 @@ export function createIssues({ file, now = Date.now } = {}) {
         if (!t.ok) return t;
         const items = Array.isArray(g?.items) ? g.items : [];
         if (items.length > 50) return no('A goal takes at most 50 parts at once.');
-        const texts = [];
-        for (const x of items) { const p = textOf(x); if (!p.ok) return p; texts.push(p.t); }
-        want.push({ title: t.t, texts });
+        const notes = notesOf(g?.notes);
+        if (notes.length > NOTES_MAX) return no(`Notes are at most ${NOTES_MAX.toLocaleString('en')} characters.`);
+        const parts = [];
+        for (const x of items) { const p = partOf(x); if (!p.ok) return p; parts.push(p); }
+        want.push({ title: t.t, notes, parts });
       }
       const list = issuesOf(ws), ids = [];
       for (const g of want) {
         const id = fresh(list), items = [];
-        for (const text of g.texts) items.push({ id: fresh(items), text, state: 'todo', sessionId: null, launchId: null, branches: [], doneBy: null, pr: null, doneAt: 0, at: now(), note: '', files: [] });
-        list.push({ id, title: g.title, space: null, owns: false, folder: null, choices: null, notes: '', files: [], items });
+        for (const p of g.parts) items.push(newItem(items, p.t, p.note));
+        list.push({ id, title: g.title, space: null, owns: false, folder: null, choices: null, notes: g.notes, files: [], items });
         ids.push(id);
       }
       save();
       return { ok: true, ids };
+    },
+    /** Tidy a goal's parts: `items` (each `{ text, note, from: [item ids] }`) replace its to-do parts, where the first of
+     *  them was, and `notes` is added to its notes. Every to-do part is in exactly one `from`, and only to-do parts are:
+     *  working and done parts never change. A merged part takes the files of the parts it came from. */
+    tidy(ws, id, { notes, items } = {}) {
+      const i = find(ws, id);
+      if (!i) return NOISSUE;
+      const todo = i.items.filter((y) => y.state === 'todo'), byId = new Map(todo.map((y) => [y.id, y]));
+      if (!Array.isArray(items) || !items.length) return no('Tidying left no parts.');
+      if (items.length > 50) return no('A goal takes at most 50 parts at once.');
+      const add = notesOf(notes), joined = add ? (i.notes ? `${i.notes}\n\n${add}` : add) : i.notes;
+      if (joined.length > NOTES_MAX) return no(`Notes are at most ${NOTES_MAX.toLocaleString('en')} characters.`);
+      const seen = new Set(), made = [];
+      for (const x of items) {
+        const p = partOf(x);
+        if (!p.ok) return p;
+        const from = Array.isArray(x?.from) ? x.from.map(String) : [];
+        if (!from.length) return no('Each tidied part must come from parts that are to do.');
+        for (const f of from) {
+          if (!byId.has(f)) return no('A tidied part names a part that is not to do any more. Tidy again.');
+          if (seen.has(f)) return no('A part was tidied into two parts.');
+          seen.add(f);
+        }
+        // Every file of the parts it comes from goes with it: more than a part may keep would lose some.
+        if (new Set(from.flatMap((f) => byId.get(f).files.map((g) => g.id))).size > FILES_MAX)
+          return no(`Those parts have more than ${FILES_MAX} files together. Take some off first, then tidy again.`);
+        made.push({ ...p, from });
+      }
+      const left = todo.find((y) => !seen.has(y.id));
+      if (left) return no(`Tidying left out "${left.text.slice(0, 60)}".`);
+      const out = [];
+      let placed = false;
+      for (const y of i.items) {
+        if (y.state !== 'todo') { out.push(y); continue; }
+        if (placed) continue;
+        placed = true;
+        for (const p of made) {
+          const files = [];
+          for (const f of p.from.flatMap((x) => byId.get(x).files)) if (files.length < FILES_MAX && !files.some((g) => g.id === f.id)) files.push(f);
+          out.push(newItem([...i.items, ...out], p.t, p.note, files));
+        }
+      }
+      i.items = out;
+      i.notes = joined;
+      save();
+      return OK;
     },
     rename(ws, id, title) {
       const i = find(ws, id), t = titleOf(title);

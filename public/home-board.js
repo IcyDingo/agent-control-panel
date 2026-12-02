@@ -184,22 +184,61 @@
   /** The titles of reached goals whose last part shipped on `now`'s local day. */
   const reachedToday = (goals, now = Date.now()) => goals.filter((g) => g.reached && g.lastShippedAt && new Date(g.lastShippedAt).toDateString() === new Date(now).toDateString()).map((g) => g.title);
 
-  /** Pasted text as one goal and its parts: `{ title, items: [text] }`, or null when there are no words. The first line
-   *  is the goal; every line under it is a part, nested or not. Markers (headings, bullets, numbers, boxes, bold) go, a
-   *  title's trailing colon too, and lines are cut to what a goal and a part may hold, 50 parts at most. */
-  const OUT_ITEMS = 50, TITLE_MAX = 120, TEXT_MAX = 300;
+  /** Pasted text as one goal: `{ title, notes, items: [{ text, note }] }`, or null when there are no words. The first
+   *  line is the goal. Under it, list lines (bullets, numbers, boxes) are its parts and a list line indented under a part
+   *  is that part's note; every other line (prose, headings, `> ` quotes) is the goal's context. A paste with no list
+   *  lines whose lines are all short is a plain list: each line a part, and a `> ` quote still context. Markers and **bold** go, a title's trailing colon too, and
+   *  everything is cut to what a goal holds: title 120, part 300, part note 1000, context 4000, 50 parts. */
+  const OUT_ITEMS = 50, TITLE_MAX = 120, TEXT_MAX = 300, NOTE_MAX = 1000, NOTES_MAX = 4000, SHORT = 140;
   const MARK = /^(?:#{1,6}(?:\s+|$)|(?:[-*+•–]|\d{1,3}[.)])(?:\s+|$)(?:\[[ xX]\](?:\s+|$))?|\[[ xX]\](?:\s+|$))/;
   const cut = (s, n) => (s.length > n ? s.slice(0, n - 1).trimEnd() + '…' : s);
   const clean = (s) => s.replace(/\*\*(.+?)\*\*/g, '$1').replace(/__(.+?)__/g, '$1').replace(/`([^`]+)`/g, '$1').replace(/\s+/g, ' ').trim();
+  /** Each line with words: its text without a marker, how far it is indented, and whether it is a list line or a `> `
+   *  quote (always context, kept as written: how pastedText writes context back). */
+  const linesOf = (text) => String(text ?? '').replace(/\r\n?/g, '\n').split('\n').map((raw) => {
+    const indent = raw.match(/^[ \t]*/)[0].replace(/\t/g, '    ').length, t = raw.trim();
+    if (t.startsWith('>')) return { text: clean(t.replace(/^>+\s?/, '')), indent, list: false, quote: true };
+    const m = MARK.exec(t);
+    return { text: clean(m ? t.slice(m[0].length) : t), indent, list: Boolean(m) && !t.startsWith('#'), quote: false };
+  }).filter((l) => l.text);
   function pastedGoal(text) {
-    const lines = String(text ?? '').replace(/\r\n?/g, '\n').split('\n')
-      .map((l) => { const t = l.trim(); const m = MARK.exec(t); return clean(m ? t.slice(m[0].length) : t); }).filter(Boolean);
+    const lines = linesOf(text);
     if (!lines.length) return null;
     const [first, ...rest] = lines;
-    return { title: cut(first.replace(/\s*:$/, ''), TITLE_MAX), items: rest.slice(0, OUT_ITEMS).map((t) => cut(t, TEXT_MAX)) };
+    const title = cut(first.text.replace(/\s*:$/, ''), TITLE_MAX);
+    const body = rest.filter((l) => !l.quote), quoted = rest.filter((l) => l.quote).map((l) => l.text);
+    const plain = !body.some((l) => l.list) && body.every((l) => l.text.length <= SHORT);
+    if (plain) return { title, notes: cut(quoted.join('\n'), NOTES_MAX), items: body.slice(0, OUT_ITEMS).map((l) => ({ text: cut(l.text, TEXT_MAX), note: '' })) };
+    const top = Math.min(...rest.filter((l) => l.list).map((l) => l.indent), Infinity);
+    const notes = [], items = [];
+    let last = null;
+    for (const l of rest) {
+      if (!l.list) { notes.push(l.text); last = null; }
+      else if (last && l.indent > top) last.note.push(l.text);
+      else { last = { text: l.text, note: [] }; items.push(last); }
+    }
+    return { title, notes: cut(notes.join('\n'), NOTES_MAX),
+             items: items.slice(0, OUT_ITEMS).map((x) => ({ text: cut(x.text, TEXT_MAX), note: cut(x.note.join('\n'), NOTE_MAX) })) };
   }
-  /** A goal back as text pastedGoal reads the same way: the goal, then a `- part` line each. */
-  const pastedText = (g) => (g ? [clean(String(g.title ?? '')), ...(Array.isArray(g.items) ? g.items : []).map((t) => `- ${clean(String(t ?? ''))}`)].join('\n') : '');
+  /** A goal back as text pastedGoal reads the same way: the goal, its context as `> ` lines (so a line of it that looks
+   *  like a list item stays context), then `- part` lines with `  - note` lines under each. Parts may be plain strings. */
+  const pastedText = (g) => {
+    if (!g) return '';
+    const lines = (s) => String(s ?? '').split('\n').map(clean).filter(Boolean);
+    return [clean(String(g.title ?? '')), ...lines(g.notes).map((l) => `> ${l}`),
+      ...(Array.isArray(g.items) ? g.items : []).flatMap((x) => {
+        const p = typeof x === 'string' ? { text: x, note: '' } : x ?? {};
+        return [`- ${clean(String(p.text ?? ''))}`, ...lines(p.note).map((n) => `  - ${n}`)];
+      })].join('\n');
+  };
+  /** Whether pasted text reads as prose rather than a list: a line over 140 characters, or two sentences on one line.
+   *  The box hands such text to Claude to sort without a click. */
+  const looksProse = (text) => linesOf(text).some((l) => l.text.length > SHORT || /[.!?]["')\]]?\s+["'(]?[A-Z]/.test(l.text));
 
-  globalThis.HomeBoard = { pastedGoal, pastedText, tipOf, goalOf, goalsOrder, outsideOf, isOpen, reachedToday, agoWords, span, itemView, issueOrder, todoCount, plainAsk, inlineAsk, busyLine, syncChildren, dismissKey, pruneDismissed, repoName };
+  /** Whether the paste box should hand its text to Claude by itself: prose, in a box whose text was not sorted yet. Once
+   *  sorted (by itself, by the button, or a sort that failed), what you then type is yours: only the button sorts again,
+   *  until the box is emptied. */
+  const autoSortDue = (text, sorted) => !sorted && looksProse(text);
+
+  globalThis.HomeBoard = { pastedGoal, pastedText, looksProse, autoSortDue, tipOf, goalOf, goalsOrder, outsideOf, isOpen, reachedToday, agoWords, span, itemView, issueOrder, todoCount, plainAsk, inlineAsk, busyLine, syncChildren, dismissKey, pruneDismissed, repoName };
 })();
