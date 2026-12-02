@@ -1,16 +1,40 @@
-// Paste a goal: how pasted text becomes one goal and its parts (HomeBoard.pastedGoal), and back (pastedText).
+// Paste a goal: how pasted text becomes one goal, its context and its parts (HomeBoard.pastedGoal), and back
+// (pastedText), and when the box hands prose to Claude (looksProse).
 // public/home-board.js is a plain script the page loads; here it is imported and read from globalThis. Run with `npm test`.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 await import('../public/home-board.js');
-const { pastedGoal, pastedText } = globalThis.HomeBoard;
+const { pastedGoal, pastedText, looksProse } = globalThis.HomeBoard;
+const part = (text, note = '') => ({ text, note });
 
-test('the first line is the goal, every line under it a part, nested or not', () => {
+// What was pasted on 2026-12-02, which made a part of every sentence: one goal, really.
+const BPA = `Our policies and procedures allow teams flexibility in establishing what the "order" looks like under a BPA. We just need to figure out how to account for this variety in CHAI Finance.
+Option 1: Purchase Order. Teams issue POs using the Pos under BPA template (found at the back of the BPA template), NOT the regular PO template. This should be the only option for Pos generated under a BPA.
+Option 2: Non-traditional orders, such as:
+Emails
+Whatsapps
+
+Option 2 gives teams flexibility, especially when the quantity to be ordered may be known but the actual price is not. For example, teams who establish transportation BPAs may need to place an order for a driver/car in Province X from Point A to Point B, and they've agreed to a mileage rate for that Province. But they won't know the actual mileage until after the trip is complete. The email or a screenshot of the Whatsapp is then uploaded as the PO.
+
+If teams place a PO in the above scenario, they'll be making a guess as to the final price. Which means that the invoice from the vendor most likely will not match. Teams would then have to issue a modification to the PO to achieve a clean and matching record.`;
+
+test('under the title, plain lines are context, marked lines parts, indented marked lines a part\'s note', () => {
+  assert.deepEqual(pastedGoal('Goal\nWhy we do it.\n- Option 1\n- Option 2\n  - Emails\n  - Whatsapps\nMore context.'), {
+    title: 'Goal', notes: 'Why we do it.\nMore context.', items: [part('Option 1'), part('Option 2', 'Emails\nWhatsapps')] });
+  // Markers of every kind go; a heading under the title is context, not work.
   assert.deepEqual(pastedGoal('# **Faster pages**:\n- cache images\n    - lazy load\n\nship it\n1. measure\n2) [x] tell the team\n## Later\n* `cdn`'), {
-    title: 'Faster pages', items: ['cache images', 'lazy load', 'ship it', 'measure', 'tell the team', 'Later', 'cdn'] });
-  assert.deepEqual(pastedGoal('\n\n  Launch the beta  \n\twrite the invite email\r\nfix the signup bug\n'), { title: 'Launch the beta', items: ['write the invite email', 'fix the signup bug'] });
-  assert.deepEqual(pastedGoal('- one\n- two'), { title: 'one', items: ['two'] });
-  assert.deepEqual(pastedGoal('Just one line'), { title: 'Just one line', items: [] });
+    title: 'Faster pages', notes: 'ship it\nLater', items: [part('cache images', 'lazy load'), part('measure'), part('tell the team'), part('cdn')] });
+  assert.deepEqual(pastedGoal('- one\n- two'), { title: 'one', notes: '', items: [part('two')] });
+  assert.deepEqual(pastedGoal('Just one line'), { title: 'Just one line', notes: '', items: [] });
+});
+
+test('a list without markers still makes a part of each line', () => {
+  assert.deepEqual(pastedGoal('\n\n  Launch the beta  \n\twrite the invite email\r\nfix the signup bug\n'), {
+    title: 'Launch the beta', notes: '', items: [part('write the invite email'), part('fix the signup bug')] });
+  // A long line among them is prose: context, not a part.
+  const g = pastedGoal(`Launch\nwrite the email\n${'Some background that goes on and on. '.repeat(5)}`);
+  assert.deepEqual(g.items, []);
+  assert.match(g.notes, /^write the email\nSome background/);
 });
 
 test('no words, no goal', () => {
@@ -19,18 +43,32 @@ test('no words, no goal', () => {
   assert.equal(pastedGoal(null), null);
 });
 
-test('lines are cut to what a goal and a part hold, 50 parts at most', () => {
-  const g = pastedGoal(`${'t'.repeat(200)}\n- ${'p'.repeat(400)}`);
+test('cut to what a goal holds', () => {
+  const g = pastedGoal(`${'t'.repeat(200)}\n${'c'.repeat(5000)}\n- ${'p'.repeat(400)}\n  - ${'n'.repeat(1200)}`);
   assert.equal(g.title.length, 120);
   assert.ok(g.title.endsWith('…'));
-  assert.equal(g.items[0].length, 300);
+  assert.equal(g.notes.length, 4000);
+  assert.ok(g.notes.endsWith('…'));
+  assert.equal(g.items[0].text.length, 300);
+  assert.equal(g.items[0].note.length, 1000);
+  assert.ok(g.items[0].note.endsWith('…'));
   assert.equal(pastedGoal(['goal', ...Array.from({ length: 60 }, (_, i) => `- p${i}`)].join('\n')).items.length, 50);
 });
 
 test('pastedText writes a goal back so pastedGoal reads it the same', () => {
-  const g = { title: 'Faster pages', items: ['cache images', 'lazy load'] };
-  assert.equal(pastedText(g), 'Faster pages\n- cache images\n- lazy load');
+  const g = { title: 'BPA orders', notes: 'Teams pick how they order.\nThe price may come later.', items: [part('Option 1: POs'), part('Option 2: other orders', 'Emails\nWhatsapps')] };
+  assert.equal(pastedText(g), 'BPA orders\nTeams pick how they order.\nThe price may come later.\n- Option 1: POs\n- Option 2: other orders\n  - Emails\n  - Whatsapps');
   assert.deepEqual(pastedGoal(pastedText(g)), g);
-  assert.deepEqual(pastedGoal(pastedText({ title: 'Alone', items: [] })), { title: 'Alone', items: [] });
+  assert.deepEqual(pastedGoal(pastedText({ title: 'Alone', notes: '', items: [] })), { title: 'Alone', notes: '', items: [] });
+  // Parts as plain strings (an older answer) read as parts with no note.
+  assert.equal(pastedText({ title: 'T', items: ['a', 'b'] }), 'T\n- a\n- b');
   assert.equal(pastedText(null), '');
+});
+
+test('prose is told from a list', () => {
+  assert.equal(looksProse(BPA), true);
+  assert.equal(looksProse('Goal\n- a\n- b'), false);
+  assert.equal(looksProse('Launch\nwrite email\nfix bug'), false);
+  assert.equal(looksProse('Fix login. It fails on Safari.'), true, 'two sentences on one line');
+  assert.equal(looksProse(''), false);
 });
