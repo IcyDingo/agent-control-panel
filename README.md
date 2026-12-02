@@ -556,7 +556,7 @@ context (notes every agent that picks up a part is given).
 
 - **Paste a goal** makes one goal from pasted or dropped text. The first line is the goal; list lines under it
   (bullets, numbers, boxes) are its parts, a list line indented under a part is that part's note, and every other line
-  is the goal's context. A plain list without markers makes a part of each line. Text that reads as prose (a long
+  is the goal's context (a `> ` quote always is). A plain list without markers makes a part of each line. Text that reads as prose (a long
   line, or several sentences on one line) is handed to Claude (Sonnet, no tools) once you stop typing, and comes back
   as one short goal, its context and the fewest parts that cover it. You see the goal, its context and its parts
   before **Create goal**, and can untick any part.

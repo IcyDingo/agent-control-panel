@@ -145,6 +145,9 @@ export function createIssues({ file, now = Date.now } = {}) {
           if (seen.has(f)) return no('A part was tidied into two parts.');
           seen.add(f);
         }
+        // Every file of the parts it comes from goes with it: more than a part may keep would lose some.
+        if (new Set(from.flatMap((f) => byId.get(f).files.map((g) => g.id))).size > FILES_MAX)
+          return no(`Those parts have more than ${FILES_MAX} files together. Take some off first, then tidy again.`);
         made.push({ ...p, from });
       }
       const left = todo.find((y) => !seen.has(y.id));

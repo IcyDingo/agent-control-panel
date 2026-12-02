@@ -250,3 +250,15 @@ test('tidy refuses what would lose a part or touch one that is not to do, and ch
   no([{ text: 'AB', note: '', from: [] }, { text: 'C', note: '', from: [a, b] }]);
   assert.equal(s.tidy('w', 'nope', { notes: '', items: [] }).ok, false);
 });
+
+test('tidy refuses a merge whose parts hold more files together than a part may keep, rather than losing some', () => {
+  const { s } = mk();
+  const id = s.createMany('w', [{ title: 'Goal', items: ['a', 'b'] }]).ids[0];
+  const [a, b] = s.list('w')[0].items.map((y) => y.id);
+  for (let k = 0; k < 15; k++) { s.addFile('w', id, a, { name: `a${k}.png`, size: 1 }); s.addFile('w', id, b, { name: `b${k}.png`, size: 1 }); }
+  const before = JSON.stringify(s.list('w'));
+  const r = s.tidy('w', id, { notes: '', items: [{ text: 'AB', note: '', from: [a, b] }] });
+  assert.equal(r.ok, false);
+  assert.match(r.error, /more than 20 files/);
+  assert.equal(JSON.stringify(s.list('w')), before);
+});

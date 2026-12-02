@@ -23,12 +23,13 @@ already (BPA, Burkina Faso) get a **Tidy parts** button that uses the same sorti
 - **Text format in the box** (what the parser reads and what Claude's answer is written as):
   ```
   Goal title
-  Context paragraph(s): plain lines, no marker
+  > Context line (Claude's answer writes context as `> ` quotes; unmarked prose lines are context too)
   - Part
     - sub-point (goes to the part's note)
   ```
-  Under the title, unmarked lines are context; `-`/`*`/numbered lines are parts; indented marked lines under a part
-  are its note. A paste with no markers at all and only short lines keeps today's behaviour (each line a part), so a
+  Under the title, `> ` quotes and unmarked lines are context; `-`/`*`/numbered lines are parts; indented marked
+  lines under a part are its note. A quote is context even inside a plain list, so context written back never reads
+  as parts (changed after review: a bulleted context line, or short context with no parts, came back as parts). A paste with no markers at all and only short lines keeps today's behaviour (each line a part), so a
   plain list still works.
 - **Preview:** the goal, "Context: first words… (N lines)", then the parts with their ticks, each with its note in
   small text when it has one.

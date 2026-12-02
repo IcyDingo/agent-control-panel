@@ -57,12 +57,27 @@ test('cut to what a goal holds', () => {
 
 test('pastedText writes a goal back so pastedGoal reads it the same', () => {
   const g = { title: 'BPA orders', notes: 'Teams pick how they order.\nThe price may come later.', items: [part('Option 1: POs'), part('Option 2: other orders', 'Emails\nWhatsapps')] };
-  assert.equal(pastedText(g), 'BPA orders\nTeams pick how they order.\nThe price may come later.\n- Option 1: POs\n- Option 2: other orders\n  - Emails\n  - Whatsapps');
+  assert.equal(pastedText(g), 'BPA orders\n> Teams pick how they order.\n> The price may come later.\n- Option 1: POs\n- Option 2: other orders\n  - Emails\n  - Whatsapps');
   assert.deepEqual(pastedGoal(pastedText(g)), g);
+  // Context written back stays context: a line of it that looks like a list item, or short lines with no parts at all.
+  const bullets = { title: 'Spec', notes: '- must ship by Friday\n1. step one', items: [part('Build it')] };
+  assert.deepEqual(pastedGoal(pastedText(bullets)), bullets);
+  const noParts = { title: 'Just context', notes: 'short one\nshort two', items: [] };
+  assert.deepEqual(pastedGoal(pastedText(noParts)), noParts);
+  // A quoted line in a paste is context too; the plain list around it is still parts.
+  assert.deepEqual(pastedGoal('Goal\n> from the email\nfix it\nship it'), { title: 'Goal', notes: 'from the email', items: [part('fix it'), part('ship it')] });
   assert.deepEqual(pastedGoal(pastedText({ title: 'Alone', notes: '', items: [] })), { title: 'Alone', notes: '', items: [] });
   // Parts as plain strings (an older answer) read as parts with no note.
   assert.equal(pastedText({ title: 'T', items: ['a', 'b'] }), 'T\n- a\n- b');
   assert.equal(pastedText(null), '');
+});
+
+test('the box sorts prose by itself once: never again after a sort, until it is emptied', () => {
+  const { autoSortDue } = globalThis.HomeBoard;
+  assert.equal(autoSortDue(BPA, false), true, 'a fresh paste of prose');
+  assert.equal(autoSortDue(BPA, true), false, 'sorted already (by itself, by the button, or it failed): edits are left alone');
+  assert.equal(autoSortDue(pastedText({ title: 'T', notes: 'One. Two sentences here.', items: [part('a')] }), true), false, 'Claude\'s answer, edited');
+  assert.equal(autoSortDue('Goal\n- a\n- b', false), false, 'a list is never sent');
 });
 
 test('prose is told from a list', () => {

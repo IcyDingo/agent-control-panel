@@ -4168,12 +4168,13 @@ let newGoal = null;          // the title being typed for a new goal, or null
 // a tick to leave it out, before anything is made. Prose (HB.looksProse) is handed to Claude by itself once typing
 // pauses; "Let Claude sort it" does the same for any text. Claude's goal is written back into the box as text, so its
 // answer is checked and edited the same way. What was in the box is kept when it closes.
-let pasteGoals = null;       // the open box: { skip: part indexes left out, busy: Claude is sorting, sorted: the text last sent }, or null
+let pasteGoals = null;       // the open box: { skip: part indexes left out, busy: Claude is sorting, ctxOpen }, or null
 let pasteDraft = '';
+let pasteSorted = false;     // the draft was sorted once (or a sort of it failed): only the button sorts it again (HB.autoSortDue)
 const PASTE_FILE = /\.(md|markdown|txt|text|org)$/i;
 function openPaste(text) {
-  if (text != null) pasteDraft = text;
-  pasteGoals = { skip: new Set(), busy: false, sorted: null, ctxOpen: false };
+  if (text != null) { pasteDraft = text; pasteSorted = false; }
+  pasteGoals = { skip: new Set(), busy: false, ctxOpen: false };
   newGoal = null; goalNodes.delete('new'); goalNodes.delete('paste');
   render();
   requestAnimationFrame(() => { const ta = $('gl-paste'); if (ta) { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); fit(ta); } });
@@ -4219,7 +4220,7 @@ function pasteNode() {
     make.disabled = true;
     const r = await isApi('import', { title: goal.title, notes: goal.notes, items: parts().map(({ text, note }) => ({ text, note })) });
     if (!r.ok) { draw(); return; }
-    pasteDraft = '';
+    pasteDraft = ''; pasteSorted = false;
     closePaste();
     openGoal(r.id);
   };
@@ -4229,11 +4230,11 @@ function pasteNode() {
   const sortNow = async () => {
     if (!pasteGoals || pasteGoals.busy || !ta.value.trim()) return;
     const mine = pasteGoals, sent = ta.value;
-    mine.busy = true; mine.sorted = sent; draw();
+    mine.busy = true; pasteSorted = true; draw();
     const r = await isApi('sort', { text: sent });
     mine.busy = false;
     if (pasteGoals !== mine) return; // closed, or opened afresh, meanwhile
-    if (r.ok && ta.value === sent) { ta.value = pasteDraft = mine.sorted = HB.pastedText(r.goal); mine.skip.clear(); fit(ta); }
+    if (r.ok && ta.value === sent) { ta.value = pasteDraft = HB.pastedText(r.goal); mine.skip.clear(); fit(ta); }
     draw();
   };
   sort.onclick = sortNow;
@@ -4241,9 +4242,13 @@ function pasteNode() {
   let pause = null;
   const autoSort = () => {
     clearTimeout(pause);
-    pause = setTimeout(() => { if (pasteGoals && !pasteGoals.busy && ta.value !== pasteGoals.sorted && HB.looksProse(ta.value)) sortNow(); }, 900);
+    const mine = pasteGoals;
+    // Only for this box: one closed meanwhile (and maybe opened afresh) is not sorted from here.
+    pause = setTimeout(() => { if (ta.isConnected && pasteGoals === mine && !mine.busy && HB.autoSortDue(ta.value, pasteSorted)) sortNow(); }, 900);
   };
-  ta.oninput = () => { pasteDraft = ta.value; pasteGoals?.skip.clear(); fit(ta); draw(); autoSort(); };
+  // Pasting over all of it is a new paste: it may sort by itself again.
+  ta.onpaste = () => { if (ta.selectionStart === 0 && ta.selectionEnd === ta.value.length) pasteSorted = false; };
+  ta.oninput = () => { pasteDraft = ta.value; if (!ta.value.trim()) pasteSorted = false; pasteGoals?.skip.clear(); fit(ta); draw(); autoSort(); };
   ta.onkeydown = (e) => {
     if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closePaste(); }
     else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); create(); }
@@ -4257,7 +4262,7 @@ function pasteNode() {
     if (!f) return;
     e.preventDefault();
     if (!(f.type.startsWith('text/') || PASTE_FILE.test(f.name)) || f.size > 200_000) { toast('Drop a text or Markdown file (200 KB at most).', true); return; }
-    f.text().then((t) => { if (pasteGoals?.busy) return; ta.value = t; ta.oninput(); ta.focus(); }, () => toast('That file could not be read.', true));
+    f.text().then((t) => { if (pasteGoals?.busy) return; ta.value = t; pasteSorted = false; ta.oninput(); ta.focus(); }, () => toast('That file could not be read.', true));
   };
   draw();
   autoSort(); // a box opened with prose in it (pasted into + New goal) sorts it too

@@ -1975,6 +1975,9 @@ const issueRoutes = {
     const i = issueIn(c.focus, b?.issue), p = b?.proposal;
     if (!i) return ISSUE_GONE;
     if (!p || typeof p !== 'object') return { ok: false, error: 'There is no tidied goal to apply.' };
+    // A part whose agent is starting is still to do until its launch returns: replacing it would leave that agent
+    // working on a part that is gone.
+    if (i.items.some((x) => itemsPicking.has(`${c.focus}\0${x.id}`))) return { ok: false, error: 'A part is being picked up. Try again in a moment.' };
     const title = typeof p.title === 'string' ? p.title.trim() : '';
     if (title && title !== i.title && title.length > 120) return { ok: false, error: 'A title is at most 120 characters.' };
     const r = issues.tidy(c.focus, i.id, { notes: p.notes, items: p.items });

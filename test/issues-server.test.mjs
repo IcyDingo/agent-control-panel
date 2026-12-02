@@ -50,6 +50,8 @@ if (a[0] === 'agents') { process.stdout.write(fs.readFileSync(${JSON.stringify(r
 fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ cwd: process.cwd(), args: a }) + '\\n');
 if (a[0] === 'auth') { console.log('{}'); process.exit(0); }
 if (a[0] === '--bg') {
+  // A pick-up whose task starts "Slow part" takes a while to start, as a real one can.
+  if (a.some((x) => String(x).startsWith('Slow part'))) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500);
   let n = 0; try { n = Number(fs.readFileSync(${JSON.stringify(counter)}, 'utf8')) || 0; } catch {}
   fs.writeFileSync(${JSON.stringify(counter)}, String(++n));
   console.log('backgrounded · c' + String(n).padStart(7, '0'));
@@ -252,6 +254,22 @@ test('two pick-ups of one item at once start one agent; the form cannot start a 
   assert.match(r.error, /already/);
   assert.equal(launches().length, n + 1);
   assert.equal((await api('/api/issue/item/delete', { issue, item: c })).ok, true);
+});
+
+test('tidy cannot replace a part whose agent is still starting', async () => {
+  const slow = (await api('/api/issue/item/add', { issue, text: 'Slow part' })).id, other = (await api('/api/issue/item/add', { issue, text: 'Other part' })).id;
+  const picking = api('/api/issue/pickup', { issue, item: slow });
+  await new Promise((r) => setTimeout(r, 400)); // its launch is under way, and it is still to do
+  const todo = (await issueAt(issue)).items.filter((x) => x.state === 'todo').map((x) => x.id);
+  assert.ok(todo.includes(slow), 'still to do while it starts');
+  const r = await api('/api/issue/tidy/apply', { issue, proposal: { title: '', notes: '', items: [{ text: 'All of it', note: '', from: todo }] } });
+  assert.equal(r.ok, false, JSON.stringify(r));
+  assert.match(r.error, /being picked up/);
+  const p = await picking;
+  assert.equal(p.ok, true, JSON.stringify(p));
+  const it = (await issueAt(issue)).items.find((x) => x.id === slow);
+  assert.equal(it?.state, 'working', 'its agent has its part');
+  for (const x of [slow, other]) await api('/api/issue/item/delete', { issue, item: x });
 });
 
 test('notes travel with a pick-up: the item, its note, which issue it is part of, then the issue\'s notes as context', async () => {
