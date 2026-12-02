@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createIssues } from '../issues.mjs';
+import { createIssues, phaseNow } from '../issues.mjs';
 
 const tmp = () => path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'glue-issues-')), 'issues.json');
 const mk = () => { const file = tmp(); return { file, s: createIssues({ file }) }; };
@@ -261,4 +261,106 @@ test('tidy refuses a merge whose parts hold more files together than a part may 
   assert.equal(r.ok, false);
   assert.match(r.error, /more than 20 files/);
   assert.equal(JSON.stringify(s.list('w')), before);
+});
+
+// ---------- phases: a plan's stages; only the current one hands out work
+
+const phased = (s, ws = 'w') => {
+  const id = s.createMany(ws, [{ title: 'G', phases: ['Design', 'Build'], items: [{ text: 'a', phase: 0 }, { text: 'b', phase: 1 }, { text: 'c' }] }]).ids[0];
+  const i = s.list(ws)[0], by = Object.fromEntries(i.items.map((x) => [x.text, x.id]));
+  return { id, i, by, design: i.phases[0].id, build: i.phases[1].id };
+};
+
+test('phases: createMany makes them, parts land in theirs, phaseNow is the first not done', () => {
+  const { s } = mk();
+  const { id, i, by, design, build } = phased(s);
+  assert.deepEqual(i.phases.map((p) => p.title), ['Design', 'Build']);
+  assert.match(design, /^[0-9a-f]{8}$/);
+  assert.deepEqual(i.items.map((x) => [x.text, x.phase]), [['a', design], ['b', build], ['c', design]], 'a part without a phase goes into the first');
+  assert.equal(phaseNow(i), design);
+  s.tick('w', id, by.a, true); s.tick('w', id, by.c, true);
+  assert.equal(phaseNow(s.list('w')[0]), build);
+  s.tick('w', id, by.b, true);
+  assert.equal(phaseNow(s.list('w')[0]), null);
+});
+
+test('an empty phase never blocks, and old goals have no phases', () => {
+  const { s, file } = mk();
+  const { id, by, build } = phased(s);
+  const empty = s.addPhase('w', id, 'Later').id;
+  s.tick('w', id, by.a, true); s.tick('w', id, by.c, true); s.tick('w', id, by.b, true);
+  assert.equal(phaseNow(s.list('w')[0]), null, 'Later has no parts: it does not hold the goal open');
+  assert.ok(empty && build);
+  const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+  saved.ws.old = [{ id: 'aaaaaaaa', title: 'Old', items: [{ id: 'bbbbbbbb', text: 'x', state: 'todo' }] }];
+  fs.writeFileSync(file, JSON.stringify(saved));
+  const old = createIssues({ file }).list('old')[0];
+  assert.deepEqual(old.phases, []);
+  assert.equal(old.items[0].phase, null);
+  assert.equal(phaseNow(old), null);
+  assert.equal(createIssues({ file }).list('w')[0].phases.length, 3, 'phases are kept');
+});
+
+test('addItem goes to the current phase; addPhase on a flat goal takes every part; the only phase removed makes it flat', () => {
+  const { s } = mk();
+  const { id, by, design, build } = phased(s);
+  const n = s.addItem('w', id, 'd', { note: 'why' }).id;
+  const it = s.list('w')[0].items.find((x) => x.id === n);
+  assert.deepEqual([it.phase, it.note], [design, 'why']);
+  s.tick('w', id, by.a, true); s.tick('w', id, by.c, true); s.tick('w', id, n, true);
+  const e = s.addItem('w', id, 'e').id;
+  assert.equal(s.list('w')[0].items.find((x) => x.id === e).phase, build);
+  const p = s.addItem('w', id, 'f', { phase: design }).id;
+  assert.equal(s.list('w')[0].items.find((x) => x.id === p).phase, design, 'a phase named is used');
+  assert.equal(s.removePhase('w', id, build).ok, false, 'a phase with parts stays');
+  const flat = s.createMany('w', [{ title: 'Flat', items: ['x', 'y'] }]).ids[0];
+  const first = s.addPhase('w', flat, 'One');
+  assert.equal(first.ok, true);
+  const f = s.list('w').find((x) => x.id === flat);
+  assert.deepEqual(f.items.map((x) => x.phase), [first.id, first.id]);
+  assert.equal(s.removePhase('w', flat, first.id).ok, true, 'the only phase can go');
+  const g = s.list('w').find((x) => x.id === flat);
+  assert.deepEqual([g.phases, g.items.map((x) => x.phase)], [[], [null, null]]);
+  assert.equal(s.renamePhase('w', id, design, '  Sketch ').ok, true);
+  assert.equal(s.list('w')[0].phases[0].title, 'Sketch');
+  assert.equal(s.renamePhase('w', id, 'zzzzzzzz', 'x').ok, false);
+});
+
+test('setItemPhase moves a part; an unknown phase is refused', () => {
+  const { s } = mk();
+  const { id, by, build } = phased(s);
+  assert.equal(s.setItemPhase('w', id, by.a, build).ok, true);
+  assert.equal(s.list('w')[0].items.find((x) => x.id === by.a).phase, build);
+  assert.equal(s.setItemPhase('w', id, by.a, 'zzzzzzzz').ok, false);
+  const flat = s.createMany('w', [{ title: 'Flat', items: ['x'] }]).ids[0];
+  assert.equal(s.setItemPhase('w', flat, s.list('w')[1].items[0].id, build).ok, false, 'another goal\'s phase');
+});
+
+test('phase limits: 12 phases, 80-character titles', () => {
+  const { s } = mk();
+  const id = s.create('w', 'G').id;
+  for (let k = 0; k < 12; k++) assert.equal(s.addPhase('w', id, `P${k}`).ok, true);
+  assert.equal(s.addPhase('w', id, 'P13').ok, false);
+  const id2 = s.create('w', 'H').id;
+  assert.equal(s.addPhase('w', id2, 'x'.repeat(81)).ok, false);
+  assert.equal(s.addPhase('w', id2, ' ').ok, false);
+  assert.equal(s.createMany('w', [{ title: 'T', phases: Array.from({ length: 13 }, (_, k) => `p${k}`), items: [] }]).ok, false);
+});
+
+test('tidy with a phase touches only that phase', () => {
+  const { s } = mk();
+  const id = s.createMany('w', [{ title: 'G', phases: ['One', 'Two'], items: [{ text: 'a', phase: 0 }, { text: 'b', phase: 0 }, { text: 'c', phase: 1 }, { text: 'd', phase: 1 }] }]).ids[0];
+  const i = s.list('w')[0], [one, two] = i.phases.map((p) => p.id), [a, b, c, d] = i.items.map((x) => x.id);
+  assert.equal(s.tidy('w', id, { phase: one, notes: '', items: [{ text: 'AC', note: '', from: [a, b, c] }] }).ok, false, 'a part of another phase');
+  assert.equal(s.tidy('w', id, { phase: one, notes: '', items: [{ text: 'AB', note: '', from: [a, b] }] }).ok, true);
+  const after = s.list('w')[0].items;
+  assert.deepEqual(after.map((x) => [x.text, x.phase]), [['AB', one], ['c', two], ['d', two]]);
+  assert.deepEqual([after[1].id, after[2].id], [c, d]);
+});
+
+test('createMany keeps a folder', () => {
+  const { s } = mk();
+  s.createMany('w', [{ title: 'G', items: [], folder: '/code/shop' }]);
+  assert.equal(s.list('w')[0].folder, '/code/shop');
+  assert.equal(s.createMany('w', [{ title: 'G', items: [], folder: 'code/shop' }]).ok, false);
 });

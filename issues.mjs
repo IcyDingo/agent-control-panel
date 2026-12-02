@@ -1,14 +1,15 @@
 // Issues: the owner's list of work, kept per workspace, that agents pick up. An issue is a one-line title with items
 // under it; it may have a space (one it made, or one it was linked to), the folder its agents start in, and the launch
 // choices its first pick-up made. An item is one line, to do, being worked on (by the agent a launch started), or done
-// (a merged pull request from one of its agent's branches, or the owner's tick). Kept in a 0600 JSON file in Glue's own
-// folder. Node standard library only.
+// (a merged pull request from one of its agent's branches, or the owner's tick). An issue may have phases, in order:
+// every item is in one, and only the current phase (the first with an item not done) hands out work. Kept in a 0600
+// JSON file in Glue's own folder. Node standard library only.
 
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 
-const TITLE_MAX = 120, TEXT_MAX = 300, NOTES_MAX = 4000, NOTE_MAX = 1000, FILES_MAX = 20;
+const TITLE_MAX = 120, TEXT_MAX = 300, NOTES_MAX = 4000, NOTE_MAX = 1000, FILES_MAX = 20, PHASE_MAX = 80, PHASES_MAX = 12;
 /** A file's name as kept: its last part only (never a path), without control characters, 120 characters at most. */
 export const fileName = (v) => String(v ?? '').split(/[\\/]/).pop().replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 120);
 const filesIn = (v) => (Array.isArray(v) ? v : []).filter((f) => f && ID.test(f.id ?? '') && fileName(f.name) && Number.isFinite(f.size))
@@ -38,16 +39,26 @@ function itemIn(x) {
   return { id: x.id, text: x.text, state, sessionId: str(x.sessionId, 64), launchId: str(x.launchId, 64),
            branches: Array.isArray(x.branches) ? [...new Set(x.branches.filter((b) => str(b, 250)))] : [],
            doneBy: state === 'done' && ['merge', 'tick'].includes(x.doneBy) ? x.doneBy : null,
-           pr: state === 'done' && Number.isInteger(x.pr) ? x.pr : null, doneAt: state === 'done' && Number.isFinite(x.doneAt) ? x.doneAt : 0, at: Number.isFinite(x.at) ? x.at : 0, startedAt: Number.isFinite(x.startedAt) ? x.startedAt : 0, note: str(x.note, NOTE_MAX) ?? '', files: filesIn(x.files) };
+           pr: state === 'done' && Number.isInteger(x.pr) ? x.pr : null, doneAt: state === 'done' && Number.isFinite(x.doneAt) ? x.doneAt : 0, at: Number.isFinite(x.at) ? x.at : 0, startedAt: Number.isFinite(x.startedAt) ? x.startedAt : 0, note: str(x.note, NOTE_MAX) ?? '', files: filesIn(x.files), phase: ID.test(x.phase ?? '') ? x.phase : null };
 }
 function issueIn(x) {
   if (!x || typeof x !== 'object' || !ID.test(x.id ?? '') || !str(x.title, TITLE_MAX)) return null;
   const items = (Array.isArray(x.items) ? x.items : []).map(itemIn).filter(Boolean);
-  return { id: x.id, title: x.title, space: str(x.space, 64), owns: x.owns === true && Boolean(str(x.space, 64)),
+  const phases = (Array.isArray(x.phases) ? x.phases : []).filter((p) => p && ID.test(p.id ?? '') && str(p.title, PHASE_MAX))
+    .map((p) => ({ id: p.id, title: p.title })).filter((p, k, a) => a.findIndex((q) => q.id === p.id) === k).slice(0, PHASES_MAX);
+  // Every item is in one of its phases (the first, when it names none of them), or in none when it has none.
+  for (const it of items) it.phase = !phases.length ? null : phases.some((p) => p.id === it.phase) ? it.phase : phases[0].id;
+  return { id: x.id, title: x.title, phases, space: str(x.space, 64), owns: x.owns === true && Boolean(str(x.space, 64)),
            folder: typeof x.folder === 'string' && path.isAbsolute(x.folder) ? x.folder : null, choices: choicesIn(x.choices),
            notes: str(x.notes, NOTES_MAX) ?? '', files: filesIn(x.files), items: items.filter((it, i) => items.findIndex((y) => y.id === it.id) === i) };
 }
 const copy = (v) => JSON.parse(JSON.stringify(v));
+/** The phase that hands out work: the first with an item not done (one with no items never holds a goal up). Null when
+ *  the issue has no phases, or every item is done. */
+export function phaseNow(issue) {
+  for (const p of issue?.phases ?? []) if ((issue.items ?? []).some((it) => it.phase === p.id && it.state !== 'done')) return p.id;
+  return null;
+}
 
 /**
  * @param {object} o `file`: where the list is kept; `now`: the clock
@@ -82,7 +93,9 @@ export function createIssues({ file, now = Date.now } = {}) {
     const note = typeof v === 'string' ? '' : notesOf(v?.note);
     return note.length > NOTE_MAX ? no(`A note is at most ${NOTE_MAX.toLocaleString('en')} characters.`) : { ok: true, t: p.t, note };
   };
-  const newItem = (items, text, note = '', files = []) => ({ id: fresh(items), text, state: 'todo', sessionId: null, launchId: null, branches: [], doneBy: null, pr: null, doneAt: 0, at: now(), note, files });
+  const newItem = (items, text, note = '', files = [], phase = null) => ({ id: fresh(items), text, state: 'todo', sessionId: null, launchId: null, branches: [], doneBy: null, pr: null, doneAt: 0, at: now(), note, files, phase });
+  const phaseTitleOf = (v) => { const t = line(v); return !t ? no('A phase needs a title.') : t.length > PHASE_MAX ? no(`A phase title is at most ${PHASE_MAX} characters.`) : { ok: true, t }; };
+  const NOPHASE = no('That phase is gone.');
   const NOISSUE = no('That goal is gone.'), NOITEM = no('That part is gone.');
 
   return {
@@ -92,12 +105,14 @@ export function createIssues({ file, now = Date.now } = {}) {
       const t = titleOf(title);
       if (!t.ok) return t;
       const list = issuesOf(ws), id = fresh(list);
-      list.push({ id, title: t.t, space: null, owns: false, folder: null, choices: null, notes: '', files: [], items: [] });
+      list.push({ id, title: t.t, phases: [], space: null, owns: false, folder: null, choices: null, notes: '', files: [], items: [] });
       save();
       return { ok: true, id };
     },
     /** Several goals with their parts at once (pasted text): all checked first, then made in order with one save, so
-     *  one that does not fit makes none. `[{ title, items: [text] }]`, at most 30 goals and 50 parts each. */
+     *  one that does not fit makes none. `[{ title, notes?, phases?: [title], items: [text | { text, note, phase? }],
+     *  folder? }]`, at most 30 goals and 50 parts each: a part's `phase` is an index into `phases` (the first when it
+     *  names none), and `folder` (absolute) is where its agents start. */
     createMany(ws, goals) {
       if (!Array.isArray(goals) || !goals.length) return no('There are no goals to make.');
       if (goals.length > 30) return no('At most 30 goals at once.');
@@ -109,15 +124,26 @@ export function createIssues({ file, now = Date.now } = {}) {
         if (items.length > 50) return no('A goal takes at most 50 parts at once.');
         const notes = notesOf(g?.notes);
         if (notes.length > NOTES_MAX) return no(`Notes are at most ${NOTES_MAX.toLocaleString('en')} characters.`);
+        const titles = Array.isArray(g?.phases) ? g.phases : [];
+        if (titles.length > PHASES_MAX) return no(`A goal has at most ${PHASES_MAX} phases.`);
+        const phases = [];
+        for (const v of titles) { const pt = phaseTitleOf(v); if (!pt.ok) return pt; phases.push(pt.t); }
+        if (g?.folder != null && !(typeof g.folder === 'string' && path.isAbsolute(g.folder))) return no('A folder is an absolute path.');
         const parts = [];
-        for (const x of items) { const p = partOf(x); if (!p.ok) return p; parts.push(p); }
-        want.push({ title: t.t, notes, parts });
+        for (const x of items) {
+          const p = partOf(x);
+          if (!p.ok) return p;
+          const k = Number.isInteger(x?.phase) && x.phase >= 0 && x.phase < phases.length ? x.phase : 0;
+          parts.push({ ...p, phase: phases.length ? k : null });
+        }
+        want.push({ title: t.t, notes, parts, phases, folder: g?.folder ?? null });
       }
       const list = issuesOf(ws), ids = [];
       for (const g of want) {
-        const id = fresh(list), items = [];
-        for (const p of g.parts) items.push(newItem(items, p.t, p.note));
-        list.push({ id, title: g.title, space: null, owns: false, folder: null, choices: null, notes: g.notes, files: [], items });
+        const id = fresh(list), items = [], phases = [];
+        for (const t of g.phases) phases.push({ id: fresh(phases), title: t });
+        for (const p of g.parts) items.push(newItem(items, p.t, p.note, [], p.phase == null ? null : phases[p.phase].id));
+        list.push({ id, title: g.title, phases, space: null, owns: false, folder: g.folder, choices: null, notes: g.notes, files: [], items });
         ids.push(id);
       }
       save();
@@ -125,11 +151,14 @@ export function createIssues({ file, now = Date.now } = {}) {
     },
     /** Tidy a goal's parts: `items` (each `{ text, note, from: [item ids] }`) replace its to-do parts, where the first of
      *  them was, and `notes` is added to its notes. Every to-do part is in exactly one `from`, and only to-do parts are:
-     *  working and done parts never change. A merged part takes the files of the parts it came from. */
-    tidy(ws, id, { notes, items } = {}) {
+     *  working and done parts never change. A merged part takes the files of the parts it came from. With `phase`, only
+     *  that phase's to-do parts are tidied, and the new parts are in it. */
+    tidy(ws, id, { notes, items, phase } = {}) {
       const i = find(ws, id);
       if (!i) return NOISSUE;
-      const todo = i.items.filter((y) => y.state === 'todo'), byId = new Map(todo.map((y) => [y.id, y]));
+      if (phase != null && !i.phases.some((p) => p.id === phase)) return NOPHASE;
+      const inScope = (y) => y.state === 'todo' && (phase == null || y.phase === phase);
+      const todo = i.items.filter(inScope), byId = new Map(todo.map((y) => [y.id, y]));
       if (!Array.isArray(items) || !items.length) return no('Tidying left no parts.');
       if (items.length > 50) return no('A goal takes at most 50 parts at once.');
       const add = notesOf(notes), joined = add ? (i.notes ? `${i.notes}\n\n${add}` : add) : i.notes;
@@ -155,13 +184,13 @@ export function createIssues({ file, now = Date.now } = {}) {
       const out = [];
       let placed = false;
       for (const y of i.items) {
-        if (y.state !== 'todo') { out.push(y); continue; }
+        if (!inScope(y)) { out.push(y); continue; }
         if (placed) continue;
         placed = true;
         for (const p of made) {
           const files = [];
           for (const f of p.from.flatMap((x) => byId.get(x).files)) if (files.length < FILES_MAX && !files.some((g) => g.id === f.id)) files.push(f);
-          out.push(newItem([...i.items, ...out], p.t, p.note, files));
+          out.push(newItem([...i.items, ...out], p.t, p.note, files, phase ?? byId.get(p.from[0]).phase));
         }
       }
       i.items = out;
@@ -180,14 +209,57 @@ export function createIssues({ file, now = Date.now } = {}) {
       if (at < 0) return NOISSUE;
       list.splice(at, 1); save(); return OK;
     },
-    addItem(ws, issue, text) {
+    /** A new part: in the phase named, else the current one, else the last (when every phase is done). */
+    addItem(ws, issue, text, { note = '', phase } = {}) {
       const i = find(ws, issue), t = textOf(text);
       if (!i) return NOISSUE;
       if (!t.ok) return t;
-      const id = fresh(i.items);
-      i.items.push({ id, text: t.t, state: 'todo', sessionId: null, launchId: null, branches: [], doneBy: null, pr: null, doneAt: 0, at: now(), note: '', files: [] });
+      const n = notesOf(note);
+      if (n.length > NOTE_MAX) return no(`A note is at most ${NOTE_MAX.toLocaleString('en')} characters.`);
+      if (phase != null && !i.phases.some((p) => p.id === phase)) return NOPHASE;
+      const at = !i.phases.length ? null : phase ?? phaseNow(i) ?? i.phases.at(-1).id;
+      if (i.items.length >= 50) return no('A goal has at most 50 parts.');
+      const it = newItem(i.items, t.t, n, [], at);
+      i.items.push(it);
+      save();
+      return { ok: true, id: it.id };
+    },
+    /** A phase at the end. The first phase of a goal without any takes every part it has. */
+    addPhase(ws, issue, title) {
+      const i = find(ws, issue), t = phaseTitleOf(title);
+      if (!i) return NOISSUE;
+      if (!t.ok) return t;
+      if (i.phases.length >= PHASES_MAX) return no(`A goal has at most ${PHASES_MAX} phases.`);
+      const id = fresh(i.phases);
+      if (!i.phases.length) for (const it of i.items) it.phase = id;
+      i.phases.push({ id, title: t.t });
       save();
       return { ok: true, id };
+    },
+    renamePhase(ws, issue, phase, title) {
+      const i = find(ws, issue), p = i?.phases.find((x) => x.id === phase), t = phaseTitleOf(title);
+      if (!i) return NOISSUE;
+      if (!p) return NOPHASE;
+      if (!t.ok) return t;
+      p.title = t.t; save(); return OK;
+    },
+    /** Take a phase off: only an empty one, or the only one (the goal is then without phases again). */
+    removePhase(ws, issue, phase) {
+      const i = find(ws, issue), at = i ? i.phases.findIndex((x) => x.id === phase) : -1;
+      if (!i) return NOISSUE;
+      if (at < 0) return NOPHASE;
+      if (i.phases.length > 1 && i.items.some((it) => it.phase === phase)) return no('Move its parts to another phase first.');
+      i.phases.splice(at, 1);
+      if (!i.phases.length) for (const it of i.items) it.phase = null;
+      save();
+      return OK;
+    },
+    setItemPhase(ws, issue, item, phase) {
+      const { i, it } = findItem(ws, issue, item);
+      if (!i) return NOISSUE;
+      if (!it) return NOITEM;
+      if (!i.phases.some((p) => p.id === phase)) return NOPHASE;
+      it.phase = phase; save(); return OK;
     },
     editItem(ws, issue, item, text) {
       const { i, it } = findItem(ws, issue, item), t = textOf(text);
