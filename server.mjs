@@ -30,7 +30,7 @@ import { createWatcher } from './watcher.mjs';
 import { parseClaudeAuth, parseGhAuth, claudeLoginCommand, loginScript, LOGIN_ERROR } from './setup.mjs';
 import { migrateFolders } from './migrate.mjs';
 import { createStore, countOnly, repoKey, slugId, PROVIDERS, OPENCODE } from './workspaces.mjs';
-import { createIssues } from './issues.mjs';
+import { createIssues, phaseNow } from './issues.mjs';
 import { sanitizeGlue, mergeGlue } from './glue-prefs.mjs';
 import * as daemon from './daemon.mjs';
 import { terminalCommand } from './terminal.mjs';
@@ -1906,6 +1906,14 @@ function itemPickable(wsId, it) {
   const s = it.sessionId ? sessions.get(it.sessionId) : null;
   return it.sessionId ? !s || s.ws !== wsId || isEnded(s) : !it.launchId;
 }
+/** The title of the phase a part waits for (the current one), when the part is in a later phase; else null. */
+function laterPhase(i, it) {
+  const cur = phaseNow(i);
+  if (!cur || !it.phase || it.phase === cur) return null;
+  const order = i.phases.map((p) => p.id);
+  return order.indexOf(it.phase) > order.indexOf(cur) ? i.phases.find((p) => p.id === cur).title : null;
+}
+const waitsFor = (title) => `It waits for ${title}. Start it from its menu to begin it now.`;
 /** The issue's space: the one it has, else one made now and named after it, with its title as the goal. Synchronous, so
  *  two calls at once make one. */
 function issueSpace(wsId, issueId) {
@@ -1933,10 +1941,10 @@ function issueFolder(wsId, i) {
 }
 const issueRoutes = {
   create: (b, c) => nudged(issues.create(c.focus, b?.title)),
-  /** `{ title, notes, items: [{ text, note }] }`: a goal, its context and its parts from pasted text
-   *  (HomeBoard.pastedGoal), made in one go. */
+  /** `{ title, notes, phases?, items: [{ text, note, phase? }] }`: a goal, its context, its phases and its parts from
+   *  pasted text (HomeBoard.pastedGoal), made in one go. */
   import(b, c) {
-    const r = issues.createMany(c.focus, [{ title: b?.title, notes: b?.notes, items: b?.items }]);
+    const r = issues.createMany(c.focus, [{ title: b?.title, notes: b?.notes, phases: b?.phases, items: b?.items }]);
     return nudged(r.ok ? { ok: true, id: r.ids[0] } : r);
   },
   /** `{ text }`: messy pasted text sorted into one goal and its parts by one tool-less `claude -p`, on this workspace's
@@ -1958,7 +1966,8 @@ const issueRoutes = {
   async tidy(b, c) {
     const i = issueIn(c.focus, b?.issue);
     if (!i) return ISSUE_GONE;
-    const todo = i.items.filter((x) => x.state === 'todo');
+    // With phases, the current phase's parts only: a tidy never merges across phases.
+    const phase = phaseNow(i), todo = i.items.filter((x) => x.state === 'todo' && (!phase || x.phase === phase));
     if (todo.length < 2) return { ok: false, error: 'There is nothing to tidy: it has fewer than two parts to do.' };
     const login = defaultLogin(c.focus);
     if (!login) return { ok: false, error: 'This workspace has no Claude login to ask.' };
@@ -1967,7 +1976,7 @@ const issueRoutes = {
     const out = readTidy(r, todo.length);
     if (!out.ok) return out;
     const { title, notes, items } = out.value;
-    return { ok: true, proposal: { title, notes, items: items.map((x) => ({ ...x, from: x.from.map((k) => todo[k].id) })) } };
+    return { ok: true, proposal: { title, notes, phase, items: items.map((x) => ({ ...x, from: x.from.map((k) => todo[k].id) })) } };
   },
   /** `{ issue, proposal }`: make a tidy proposal: its parts replace the to-do parts, its context is added, and its
    *  title replaces the goal's when it differs. All or nothing. */
@@ -1980,7 +1989,7 @@ const issueRoutes = {
     if (i.items.some((x) => itemsPicking.has(`${c.focus}\0${x.id}`))) return { ok: false, error: 'A part is being picked up. Try again in a moment.' };
     const title = typeof p.title === 'string' ? p.title.trim() : '';
     if (title && title !== i.title && title.length > 120) return { ok: false, error: 'A title is at most 120 characters.' };
-    const r = issues.tidy(c.focus, i.id, { notes: p.notes, items: p.items });
+    const r = issues.tidy(c.focus, i.id, { notes: p.notes, items: p.items, phase: typeof p.phase === 'string' ? p.phase : undefined });
     if (!r.ok) return r;
     if (title && title !== i.title) issueRoutes.rename({ id: i.id, title }, c);
     return nudged(r);
@@ -2011,6 +2020,10 @@ const issueRoutes = {
     return nudged(r.ok ? { ok: true } : r);
   },
   'item/add': (b, c) => nudged(issues.addItem(c.focus, String(b?.issue ?? ''), b?.text)),
+  'phase/add': (b, c) => nudged(issues.addPhase(c.focus, String(b?.issue ?? ''), b?.title)),
+  'phase/rename': (b, c) => nudged(issues.renamePhase(c.focus, String(b?.issue ?? ''), String(b?.phase ?? ''), b?.title)),
+  'phase/remove': (b, c) => nudged(issues.removePhase(c.focus, String(b?.issue ?? ''), String(b?.phase ?? ''))),
+  'item/phase': (b, c) => nudged(issues.setItemPhase(c.focus, String(b?.issue ?? ''), String(b?.item ?? ''), String(b?.phase ?? ''))),
   'item/edit': (b, c) => nudged(issues.editItem(c.focus, String(b?.issue ?? ''), String(b?.item ?? ''), b?.text)),
   notes: (b, c) => nudged(issues.setNotes(c.focus, String(b?.issue ?? ''), b?.notes ?? '')),
   'item/note': (b, c) => nudged(issues.setItemNote(c.focus, String(b?.issue ?? ''), String(b?.item ?? ''), b?.note ?? '')),
@@ -2050,6 +2063,8 @@ const issueRoutes = {
     if (!i) return ISSUE_GONE;
     if (!it) return ITEM_GONE;
     if (!itemPickable(c.focus, it)) return { ok: false, error: it.state === 'done' ? 'It is done.' : 'An agent is already on it.' };
+    const waits = laterPhase(i, it);
+    if (waits && b?.anyway !== true) return { ok: false, error: waitsFor(waits) };
     if (!i.folder) return { ok: true, needsForm: true };
     const sp = issueSpace(c.focus, i.id);
     if (!sp.ok) return sp;
@@ -2073,6 +2088,8 @@ function issueLaunchBody(body, wsId) {
   const ref = body?.issue, i = ref ? issueIn(wsId, ref.issue) : null, it = i?.items.find((x) => x.id === String(ref?.item ?? ''));
   if (!it) return { body, link: null };
   if (!itemPickable(wsId, it)) return { refused: it.state === 'done' ? 'That item is done.' : 'An agent is already on that item.' };
+  const waits = laterPhase(i, it);
+  if (waits && ref.anyway !== true) return { refused: waitsFor(waits) };
   return { body: { ...body, worktree: true, worktreeName: typeof body.worktreeName === 'string' && body.worktreeName.startsWith(`issue-${it.id}`) ? body.worktreeName : issueWorktree(it.id) },
            link: { issue: i.id, item: it.id } };
 }
