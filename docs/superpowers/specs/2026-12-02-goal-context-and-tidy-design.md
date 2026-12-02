@@ -45,6 +45,11 @@ already (BPA, Burkina Faso) get a **Tidy parts** button that uses the same sorti
   the part it merges into.
 - Nothing changes before **Apply**. Cancel leaves the goal as it was.
 
+## Changed
+
+- 2026-12-02: goals can have phases, and agents can propose goals and parts through Glue's toolbox. See
+  `2026-12-02-goal-phases-and-toolbox-design.md`. Tidy parts now tidies only the current phase's parts.
+
 ## Approaches
 - **Picked: one sorter for both** (prose → Claude automatically; lists local), with context as a first-class field.
   It reuses #130's call and the existing `notes`/`note` fields, so nothing new is stored.
