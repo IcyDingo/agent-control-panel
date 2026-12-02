@@ -4356,7 +4356,9 @@ function goalActs(acts, { g = null, item = null, s = null, stopKey = null, space
       case 'merge': { const key = 'merge:' + sid, sure = armed?.key === key;
         return b(sure ? `Confirm merge #${pr.number}` : `Merge #${pr.number}`, () => confirmOr(key, () => mergeSession(sid, pr)), 'green',
           { class: 'btn small gl-act' + (sure ? ' armed' : ''), 'data-key': key, title: `Merge pull request #${pr.number} with the repository’s default method. Click again to confirm.` }); }
-      case 'again': return b('Pick up again', async () => { const r = await isApi('back', { issue: issue.id, item: item.id }); if (r.ok) pickUp(issue, { ...item, state: 'todo' }); });
+      case 'again': return b('Pick up again', async () => {
+        const anyway = Boolean(waitsFor(issue, item)); // started once already: a later phase does not stop it again
+        const r = await isApi('back', { issue: issue.id, item: item.id }); if (r.ok) pickUp(issue, { ...item, state: 'todo' }, { anyway }); });
       case 'pickup': return b(isPickBusy.has(item.id) ? 'Starting…' : 'Pick up', () => pickUp(issue, item), '', { disabled: isPickBusy.has(item.id) });
       case 'add': return b('Add the first part', () => { openGoal(issue.id); startTyping({ kind: 'item', issue: issue.id }); });
       case 'wake': return b(down ? 'Wake it' : 'Carry on', (btn) => once(btn, async () => { const r = await api('/api/main/wake', { space }); if (!r.ok) toast(r.error || 'It could not be sent.', true); }), 'amber');
@@ -5311,11 +5313,12 @@ function itemRow(i, it, items, page = false) {
   if (isTyping?.kind === 'text' && isTyping.item === it.id) return el('div', { class: 'is-item editing' }, el('span', { class: 'is-mark', 'data-m': v.mark }), typingLine(isTyping, 'The part'));
   const openAgent = () => { cancelAdvance(); open = it.sessionId; render(); };
   const busy = isPickBusy.has(it.id), waits = v.mark === 'todo' ? waitsFor(i, it) : null;
+  const early = v.mark === 'finished' && Boolean(waitsFor(i, it)); // a later phase's part started anyway: picked up again the same way
   const right = waits ? el('span', { class: 'is-right' }, el('span', { class: 'is-detail', text: `waits for ${waits}` }))
     : v.mark === 'todo' || v.mark === 'finished' ? el('span', { class: 'is-right' },
       v.mark === 'finished' ? el('span', { class: 'is-detail', text: v.label ? `${v.label} · ${v.detail}` : v.detail }) : null,
       el('button', { class: 'btn small is-pick', type: 'button', disabled: busy, text: busy ? 'Starting…' : v.mark === 'finished' ? 'Pick up again' : 'Pick up',
-        title: 'Start an agent on it (Shift-click: with options)', onclick: (e) => pickUp(i, it, { form: e.shiftKey }) }))
+        title: 'Start an agent on it (Shift-click: with options)', onclick: (e) => pickUp(i, it, { form: e.shiftKey, anyway: early }) }))
     : v.mark === 'working' && it.sessionId ? el('button', { class: 'is-agent', type: 'button', title: 'Open its agent', onclick: openAgent }, el('b', { text: v.label }), ` · ${v.detail}`)
     : el('span', { class: 'is-detail', text: v.label && v.mark === 'finished' ? `${v.label} · ${v.detail}` : v.detail });
   const extra = !page && (Boolean(it.note) || (it.files ?? []).length > 0), shown = isItemOpen.has(it.id);
@@ -5333,7 +5336,7 @@ function itemRow(i, it, items, page = false) {
       ['Edit', () => startTyping({ kind: 'text', issue: i.id, item: it.id }, it.text)],
       [it.note ? 'Edit note…' : 'Add a note…', () => startTyping({ kind: 'note', issue: i.id, item: it.id }, it.note ?? '')],
       waits ? ['Start it now anyway', () => pickUp(i, it, { anyway: true })] : null,
-      !waits && (v.mark === 'todo' || v.mark === 'finished') ? ['Pick up with options…', () => pickUp(i, it, { form: true })] : null,
+      !waits && (v.mark === 'todo' || v.mark === 'finished') ? ['Pick up with options…', () => pickUp(i, it, { form: true, anyway: early })] : null,
       ...(i.phases ?? []).filter((p) => p.id !== it.phase).map((p) => [`Move to ${p.title}`, () => isApi('item/phase', { issue: i.id, item: it.id, phase: p.id })]),
       v.mark === 'finished' || (v.mark === 'working' && !it.sessionId) ? ['Back to to do', () => isApi('back', { issue: i.id, item: it.id })] : null,
       ['Delete', () => isApi('item/delete', { issue: i.id, item: it.id }), true],

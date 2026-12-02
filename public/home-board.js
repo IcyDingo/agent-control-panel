@@ -193,12 +193,14 @@
    *  line is the goal. Under it, list lines (bullets, numbers, boxes) are its parts and a list line indented under a part
    *  is that part's note; every other line (prose, headings, `> ` quotes) is the goal's context. A paste with no list
    *  lines whose lines are all short is a plain list: each line a part, and a `> ` quote still context. A line (or
-   *  heading) like "Phase 1: Design", "Stage 2 - Build" or "Step 3: Ship" starts a phase: then the goal has `phases`
-   *  (their titles) and each part a `phase` index; parts before the first phase line are in a first phase, "Start".
+   *  heading) like "Phase 1: Design", "Stage 2 - Build" or "Phase: Ship" (a number, or a colon) starts a phase; "Step 3:
+   *  Ship" only as a heading or a **bold** line, since "Step 1. …" lines are usually a list of steps. Then the goal has
+   *  `phases` (their titles) and each part a `phase` index; parts before the first phase line are in a first phase,
+   *  "Start". Phase lines with no parts under any of them are the parts instead.
    *  Markers and **bold** go, a title's trailing colon too, and everything is cut to what a goal holds: title 120,
    *  part 300, part note 1000, context 4000, 50 parts, 12 phases of 80. */
   const OUT_ITEMS = 50, TITLE_MAX = 120, TEXT_MAX = 300, NOTE_MAX = 1000, NOTES_MAX = 4000, SHORT = 140, PHASES = 12, PHASE_MAX = 80;
-  const PHASE_LINE = /^(?:phase|stage|step)\s*(?:\d{1,2})?\s*[:.)\-–—]\s*(.+)$/i;
+  const PHASE_LINE = /^(phase|stage|step)\s*(?:\d{1,2}\s*[:.)\-–—]|:)\s*(.+)$/i;
   const MARK = /^(?:#{1,6}(?:\s+|$)|(?:[-*+•–]|\d{1,3}[.)])(?:\s+|$)(?:\[[ xX]\](?:\s+|$))?|\[[ xX]\](?:\s+|$))/;
   const cut = (s, n) => (s.length > n ? s.slice(0, n - 1).trimEnd() + '…' : s);
   const clean = (s) => s.replace(/\*\*(.+?)\*\*/g, '$1').replace(/__(.+?)__/g, '$1').replace(/`([^`]+)`/g, '$1').replace(/\s+/g, ' ').trim();
@@ -209,14 +211,19 @@
     if (t.startsWith('>')) return { text: clean(t.replace(/^>+\s?/, '')), indent, list: false, quote: true };
     const m = MARK.exec(t), text = clean(m ? t.slice(m[0].length) : t), list = Boolean(m) && !t.startsWith('#');
     // A phase line is never a list item: "- Step 1: install" in a list of steps stays a part.
-    const ph = list ? null : PHASE_LINE.exec(text);
-    if (ph && clean(ph[1])) return { text: cut(clean(ph[1]), PHASE_MAX), indent, list: false, quote: false, phase: true };
+    const ph = list ? null : PHASE_LINE.exec(text), bare = m ? t.slice(m[0].length).trim() : t;
+    const strong = t.startsWith('#') || /^(\*\*|__).+\1:?$/.test(bare);
+    if (ph && clean(ph[2]) && (ph[1].toLowerCase() !== 'step' || strong)) return { text: cut(clean(ph[2]), PHASE_MAX), indent, list: false, quote: false, phase: true };
     return { text, indent, list, quote: false };
   }).filter((l) => l.text);
   function pastedGoal(text) {
     const lines = linesOf(text);
     if (!lines.length) return null;
-    const [first, ...rest] = lines;
+    const g = goalOfLines(lines);
+    // Phase lines and nothing under them: they were the parts.
+    return g.phases && !g.items.length ? goalOfLines(lines.map((l) => (l.phase ? { ...l, phase: false } : l))) : g;
+  }
+  function goalOfLines([first, ...rest]) {
     const title = cut(first.text.replace(/\s*:$/, ''), TITLE_MAX);
     const body = rest.filter((l) => !l.quote && !l.phase), plain = !body.some((l) => l.list) && body.every((l) => l.text.length <= SHORT);
     const top = Math.min(...rest.filter((l) => l.list).map((l) => l.indent), Infinity);
@@ -231,9 +238,10 @@
     // Parts before the first phase line: a first phase of their own.
     const start = phases.length && items.some((x) => x.phase < 0) ? 1 : 0;
     if (start) phases.unshift('Start');
+    phases.splice(PHASES); // Start included: the last phase's parts join the one before
     return { title, notes: cut(notes.join('\n'), NOTES_MAX), ...(phases.length ? { phases } : {}),
              items: items.slice(0, OUT_ITEMS).map((x) => ({ text: cut(x.text, TEXT_MAX), note: cut(x.note.join('\n'), NOTE_MAX),
-               ...(phases.length ? { phase: Math.max(0, x.phase + start) } : {}) })) };
+               ...(phases.length ? { phase: Math.min(phases.length - 1, Math.max(0, x.phase + start)) } : {}) })) };
   }
   /** A goal back as text pastedGoal reads the same way: the goal, its context as `> ` lines (so a line of it that looks
    *  like a list item stays context), then `- part` lines with `  - note` lines under each. Parts may be plain strings. */

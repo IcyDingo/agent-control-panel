@@ -163,6 +163,9 @@ test('the seal: a login\'s call never reaches a workspace that does not use it, 
   assert.equal(p.ok, true);
   assert.ok(await until(() => (D.latest()?.drafts ?? []).some((x) => x.goal?.title === 'From books')), 'lands in the login\'s home');
   assert.ok(!(C.latest()?.drafts ?? []).some((x) => x.goal?.title === 'From books'));
+  const fromBooks = D.latest().drafts.find((x) => x.goal?.title === 'From books');
+  assert.equal(fromBooks.from.folder, null, 'a repository of a workspace that does not use the login is not carried along');
+  assert.equal(fromBooks.from.name, '');
   const s = await tool('list_goals', { cwd: scratch });
   assert.equal(s.ok, true, 'a folder in no repository works too');
 });

@@ -2128,12 +2128,15 @@ function phaseWords(i) {
   const cur = phaseNow(i), at = i.phases.findIndex((p) => p.id === cur);
   return cur ? ` · phase ${at + 1} of ${i.phases.length}: ${i.phases[at].title}` : ' · every phase done';
 }
+/** Where a proposal came from, as the workspace it lands in may see it: a repository sorted only into other
+ *  workspaces is theirs, so neither its path nor its name is kept (and it never becomes the goal's folder). */
+const draftFrom = (cwd, ws) => (cwd && !othersOnly(cwd, ws) ? { folder: cwd, name: path.basename(cwd) } : { folder: null, name: '' });
 /** What each toolbox verb does, for a login's call placed in workspace `ws`, from folder `cwd`. Proposals are drafts. */
 const TOOLBOX = {
   propose_goal(b, { ws, cwd }) {
     const r = goalFromTool(b);
     if (!r.ok) return r;
-    drafts.add(ws, { kind: 'goal', from: { folder: cwd, name: cwd ? path.basename(cwd) : '' }, goal: r.goal });
+    drafts.add(ws, { kind: 'goal', from: draftFrom(cwd, ws), goal: r.goal });
     broadcast();
     const n = r.goal.items.length, ph = r.goal.phases?.length ?? 0;
     return { ok: true, text: `Proposed "${r.goal.title}" (${ph ? `${ph} phases, ` : ''}${n} part${n === 1 ? '' : 's'}). The owner sees it on Home in Glue, in ${wsView(ws).name}, and creates it with a click. It is not a goal until then.` };
@@ -2148,7 +2151,7 @@ const TOOLBOX = {
       phase = i.phases.find((p) => p.title.toLowerCase() === String(b.phase).trim().toLowerCase())?.id ?? null;
       if (!phase) return { ok: false, error: i.phases.length ? `It has no phase called that. Its phases: ${i.phases.map((p) => p.title).join(', ')}.` : 'It has no phases.' };
     }
-    drafts.add(ws, { kind: 'parts', from: { folder: cwd, name: cwd ? path.basename(cwd) : '' }, issue: i.id, phase, parts: r.parts });
+    drafts.add(ws, { kind: 'parts', from: draftFrom(cwd, ws), issue: i.id, phase, parts: r.parts });
     broadcast();
     return { ok: true, text: `Proposed ${r.parts.length} part${r.parts.length === 1 ? '' : 's'} for "${i.title}". The owner adds them on that goal's page with a click. They are not parts until then.` };
   },
