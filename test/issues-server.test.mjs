@@ -172,7 +172,7 @@ test('tidy proposes without changing anything, and apply replaces only the to-do
   const before = JSON.stringify(await issueAt(r.id));
   const t = await api('/api/issue/tidy', { issue: r.id });
   assert.equal(t.ok, true, JSON.stringify(t));
-  assert.deepEqual(t.proposal, { title: 'BPA orders', notes: 'The price may come after the trip.',
+  assert.deepEqual(t.proposal, { title: 'BPA orders', notes: 'The price may come after the trip.', phase: null,
     items: [{ text: 'Option 1 and its template', note: '', from: [p1, p2] }, { text: 'Option 2: email or WhatsApp as the PO', note: 'Emails\nWhatsApps', from: [p3] }] });
   assert.equal(JSON.stringify(await issueAt(r.id)), before, 'proposing changes nothing');
   const call = logged().filter((c) => c.args[0] === '-p').at(-1);
@@ -362,3 +362,49 @@ test('tick and back; renaming the issue renames the space it made; a linked spac
   assert.equal((await api('/api/issue/delete', { id: other })).ok, true);
   assert.equal(await issueAt(other), undefined);
 });
+
+test('phases: only the current phase is picked up, unless on purpose; phases and parts move through the routes', async () => {
+  const made = await api('/api/issue/import', { title: 'Signup flow', notes: '', phases: ['Design', 'Build'], items: [{ text: 'Wireframes', note: '', phase: 0 }, { text: 'API', note: '', phase: 1 }] });
+  assert.equal(made.ok, true, JSON.stringify(made));
+  let g = await issueAt(made.id);
+  assert.deepEqual(g.phases.map((p) => p.title), ['Design', 'Build']);
+  const [design, build] = g.phases.map((p) => p.id), [wire, apiPart] = g.items.map((x) => x.id);
+  const waits = await api('/api/issue/pickup', { issue: made.id, item: apiPart });
+  assert.equal(waits.ok, false);
+  assert.match(waits.error, /waits for Design/);
+  const form = await api('/api/launch', { prompt: 'x', cwd: repo, model: '', mode: 'default', issue: { issue: made.id, item: apiPart } });
+  assert.equal(form.ok, false, 'the form refuses it too');
+  assert.match(form.error, /waits for Design/);
+  const anyway = await api('/api/issue/pickup', { issue: made.id, item: apiPart, anyway: true });
+  assert.equal(anyway.ok, true, JSON.stringify(anyway));
+  assert.equal((await api('/api/issue/pickup', { issue: made.id, item: wire })).ok, true, 'the current phase is picked up');
+  const later = await api('/api/issue/phase/add', { issue: made.id, title: 'Launch' });
+  assert.equal(later.ok, true);
+  assert.equal((await api('/api/issue/phase/rename', { issue: made.id, phase: later.id, title: 'Ship' })).ok, true);
+  const add = await api('/api/issue/item/add', { issue: made.id, text: 'Tell the team' });
+  assert.equal((await api('/api/issue/item/phase', { issue: made.id, item: add.id, phase: later.id })).ok, true);
+  g = await issueAt(made.id);
+  assert.deepEqual(g.phases.map((p) => p.title), ['Design', 'Build', 'Ship']);
+  assert.equal(g.items.find((x) => x.id === add.id).phase, later.id);
+  assert.equal((await api('/api/issue/phase/remove', { issue: made.id, phase: later.id })).ok, false, 'it has a part');
+  await api('/api/issue/item/delete', { issue: made.id, item: add.id });
+  assert.equal((await api('/api/issue/phase/remove', { issue: made.id, phase: later.id })).ok, true);
+  assert.ok(design && build);
+  await api('/api/issue/delete', { id: made.id });
+});
+
+test('tidy on a goal with phases sends only the current phase\'s parts, and applies there', async () => {
+  const made = await api('/api/issue/import', { title: 'Phased tidy', notes: '', phases: ['One', 'Two'],
+    items: [{ text: 'a1', note: '', phase: 0 }, { text: 'a2', note: '', phase: 0 }, { text: 'a3', note: '', phase: 0 }, { text: 'b1', note: '', phase: 1 }] });
+  const r = await api('/api/issue/tidy', { issue: made.id });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  const asked = fs.readFileSync(path.join(home, 'tidy-in.txt'), 'utf8');
+  assert.doesNotMatch(asked, /b1/, 'a later phase is not tidied with it');
+  const g0 = await issueAt(made.id);
+  assert.equal(r.proposal.phase, g0.phases[0].id);
+  assert.equal((await api('/api/issue/tidy/apply', { issue: made.id, proposal: r.proposal })).ok, true);
+  const g = await issueAt(made.id);
+  assert.deepEqual(g.items.map((x) => [x.text, x.phase]), [['Option 1 and its template', g.phases[0].id], ['Option 2: email or WhatsApp as the PO', g.phases[0].id], ['b1', g.phases[1].id]]);
+  await api('/api/issue/delete', { id: made.id });
+});
+

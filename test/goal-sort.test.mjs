@@ -12,7 +12,6 @@ test('a sorted paste is a goal, its context and its parts, each part with its no
   assert.deepEqual(r, { ok: true, value: { title: 'BPA orders', notes: 'Teams pick how.\nPrices can come later.', items: [{ text: 'Option 1', note: 'template' }, { text: 'Option 2', note: '' }] } });
   assert.equal(readSort(answer({ title: 'x', notes: 'n'.repeat(5000), items: [] })).value.notes.length, 4000);
   assert.equal(readSort(answer({ title: '', notes: '', items: [] })).ok, false);
-  assert.deepEqual(SORT_SCHEMA.required, ['title', 'notes', 'items']);
   assert.match(SORT_SYSTEM, /context/);
   assert.match(SORT_SYSTEM, /fewest parts/);
 });
@@ -30,4 +29,16 @@ test('what tidying is asked numbers the parts and keeps everything inside the da
   assert.match(p, /1\. first/);
   assert.match(p, /2\. second\n {3}its note/);
   assert.match(p, /Goal/);
+});
+
+test('a sorted plan keeps its phases; without phases there are no phase marks', () => {
+  const r = readSort(answer({ title: 'Signup', notes: '', phases: ['Design', 'Build'], items: [{ text: 'Wireframes', note: '', phase: 0 }, { text: 'API', note: '', phase: 1 }, { text: 'Odd', note: '', phase: 7 }] }));
+  assert.deepEqual(r.value, { title: 'Signup', notes: '', phases: ['Design', 'Build'],
+    items: [{ text: 'Wireframes', note: '', phase: 0 }, { text: 'API', note: '', phase: 1 }, { text: 'Odd', note: '', phase: 0 }] });
+  const flat = readSort(answer({ title: 'Fix', notes: '', phases: [], items: [{ text: 'a', note: '', phase: -1 }] }));
+  assert.deepEqual(flat.value, { title: 'Fix', notes: '', items: [{ text: 'a', note: '' }] });
+  assert.equal(readSort(answer({ title: 'T', notes: '', phases: Array.from({ length: 15 }, (_, k) => `p${k}`), items: [] })).value.phases.length, 12);
+  assert.deepEqual(SORT_SCHEMA.required, ['title', 'notes', 'phases', 'items']);
+  assert.deepEqual(SORT_SCHEMA.properties.items.items.required, ['text', 'note', 'phase']);
+  assert.match(SORT_SYSTEM, /phases only when/i);
 });

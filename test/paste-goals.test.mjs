@@ -87,3 +87,52 @@ test('prose is told from a list', () => {
   assert.equal(looksProse('Fix login. It fails on Safari.'), true, 'two sentences on one line');
   assert.equal(looksProse(''), false);
 });
+
+test('phase lines start phases; parts before the first go into Start; other headings stay context', () => {
+  assert.deepEqual(pastedGoal('Plan\n> why\n## Phase 1: Design\n- a\n  - n\nPhase 2 - Build\n- b\n### Later\n- c'), {
+    title: 'Plan', notes: 'why\nLater', phases: ['Design', 'Build'],
+    items: [{ text: 'a', note: 'n', phase: 0 }, { text: 'b', note: '', phase: 1 }, { text: 'c', note: '', phase: 1 }] });
+  assert.deepEqual(pastedGoal('Plan\n- x\nStage 1: Go\n- y'), {
+    title: 'Plan', notes: '', phases: ['Start', 'Go'], items: [{ text: 'x', note: '', phase: 0 }, { text: 'y', note: '', phase: 1 }] });
+  assert.deepEqual(pastedGoal('Plan\nStage 2: Ship\n- y\nphase 3 — Tell\n- z').phases, ['Ship', 'Tell'], 'any number, a dash, lower case');
+  assert.deepEqual(pastedGoal('Plan\n**Phase 1: Design**\n- a').phases, ['Design'], 'in bold');
+  const moon = pastedGoal('Plan\nPhases of the moon\n- a');
+  assert.equal(moon.phases, undefined, 'not a phase line');
+  assert.equal(moon.notes, 'Phases of the moon');
+  // A plain list (no markers) with phase lines still makes a part of each other line, in its phase.
+  assert.deepEqual(pastedGoal('Plan\nPhase 1: A\nwrite it\nPhase 2: B\nship it'), {
+    title: 'Plan', notes: '', phases: ['A', 'B'], items: [{ text: 'write it', note: '', phase: 0 }, { text: 'ship it', note: '', phase: 1 }] });
+});
+
+test('a goal with phases goes back to text and reads the same', () => {
+  const g = { title: 'Plan', notes: 'why', phases: ['Design', 'Build'], items: [{ text: 'a', note: 'n', phase: 0 }, { text: 'b', note: '', phase: 1 }] };
+  assert.equal(pastedText(g), 'Plan\n> why\n## Phase 1: Design\n- a\n  - n\n## Phase 2: Build\n- b');
+  assert.deepEqual(pastedGoal(pastedText(g)), g);
+  const empty = { title: 'Plan', notes: '', phases: ['Design', 'Later'], items: [{ text: 'a', note: '', phase: 0 }] };
+  assert.deepEqual(pastedGoal(pastedText(empty)), empty, 'a phase with no parts is kept');
+});
+
+test('only a numbered or colon phase line starts a phase; "Step" lines in a list of steps stay parts', () => {
+  assert.deepEqual(pastedGoal('Fix login\nStep 1. reproduce\nStep 2. fix it'),
+    { title: 'Fix login', notes: '', items: [part('Step 1. reproduce'), part('Step 2. fix it')] });
+  assert.deepEqual(pastedGoal('Fix login\nStep 1: reproduce\nStep 2: fix it'),
+    { title: 'Fix login', notes: '', items: [part('Step 1: reproduce'), part('Step 2: fix it')] });
+  const notes = pastedGoal('Ship v2\nPhase-out of v1 is planned for May.\n## Step-by-step notes\n- one\n- two');
+  assert.equal(notes.phases, undefined);
+  assert.match(notes.notes, /Phase-out of v1 is planned for May\./);
+  assert.deepEqual(notes.items.map((x) => x.text), ['one', 'two']);
+  const heads = pastedGoal('Ship v2\n## Step 1: Design\n- a\n**Step 2: Build**\n- b');
+  assert.deepEqual(heads.phases, ['Design', 'Build'], 'a Step heading or bold line is a phase');
+});
+
+test('phase lines with no parts under any of them are parts, not empty phases', () => {
+  assert.deepEqual(pastedGoal('Launch\nPhase 1: tell sales\nPhase 2: tell support'),
+    { title: 'Launch', notes: '', items: [part('tell sales'), part('tell support')] });
+});
+
+test('a paste never makes more phases than a goal holds, Start included', () => {
+  const text = ['Big', '- early', ...Array.from({ length: 14 }, (_, k) => `Phase ${k + 1}: P${k + 1}\n- p${k + 1}`)].join('\n');
+  const g = pastedGoal(text);
+  assert.equal(g.phases.length, 12);
+  assert.ok(g.items.every((x) => x.phase >= 0 && x.phase < 12));
+});

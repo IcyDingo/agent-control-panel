@@ -128,3 +128,20 @@ test('reachedToday: reached goals whose last part shipped today, local time', ()
     { title: 'C', reached: false, lastShippedAt: NOW }];
   assert.deepEqual(reachedToday(goals, NOW), ['A']);
 });
+
+test('goalOf: only the current phase is ahead, and the goal says which phase it is in', () => {
+  const { phaseNow } = globalThis.HomeBoard;
+  const busy = ag('p1', { state: 'busy', lastTool: { tool: 'Bash', text: 'npm test', at: NOW } });
+  const phases = [{ id: 'aaaaaaaa', title: 'Design' }, { id: 'bbbbbbbb', title: 'Build' }];
+  const issue = { id: 'i9', title: 'Signup', phases, items: [it('a', 'working', { sessionId: busy.sessionId, phase: 'aaaaaaaa' }), it('b', 'todo', { phase: 'bbbbbbbb' })] };
+  const g = goalOf(issue, ctxOf([busy]));
+  assert.deepEqual(g.ahead, [], 'Build waits for Design');
+  assert.equal(g.move.kind, 'moving', 'not "nobody on it" for a part that waits');
+  assert.deepEqual(g.phase, { at: 1, of: 2, title: 'Design' });
+  assert.equal(phaseNow(issue), 'aaaaaaaa');
+  const next = { ...issue, items: [it('a', 'done', { phase: 'aaaaaaaa', doneAt: 5 }), it('b', 'todo', { phase: 'bbbbbbbb' })] };
+  const h = goalOf(next, ctxOf([]));
+  assert.deepEqual([h.ahead.map((x) => x.id), h.phase], [['b'], { at: 2, of: 2, title: 'Build' }]);
+  assert.equal(goalOf({ id: 'f', title: 'Flat', items: [it('x', 'todo')] }, ctxOf([])).phase, null);
+  assert.equal(goalOf({ ...next, items: next.items.map((x) => ({ ...x, state: 'done' })) }, ctxOf([])).phase, null, 'all done');
+});

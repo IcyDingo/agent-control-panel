@@ -565,6 +565,35 @@ context (notes every agent that picks up a part is given).
   until **Apply**. Only parts still to do change: parts being worked on and done parts stay as they are, and a merged
   part keeps the files of the parts it came from.
 
+### Phases
+
+A goal can be split into phases (Design, Build, Launch…), each with its own parts. **Only the current phase hands out
+work**: it is the first phase with a part not done, and the next one opens when it is done. On Home a goal shows
+"Phase 2 of 3 · Build". On its page each phase has a head (now, waits for Design, or ✓ done, folded), Pick up next and
+Tidy parts use the current phase, and a later phase's part has no Pick up: its menu has **Start it now anyway**.
+
+- **Add phases** (a goal's menu) makes the first phase, with every part in it; **Add a phase** adds the next. A
+  phase's menu renames it, or removes it once it has no parts. Removing the last phase makes the goal flat again.
+- A part's menu moves it to another phase. A new part goes into the current phase.
+- **Paste a goal** reads `Phase 1: Design` (or `Stage`/`Step`, or `## Phase 1: Design`) on a line of its own as a
+  phase, and Claude's sort keeps the phases a plan has.
+
+### Glue's toolbox
+
+Glue adds a small MCP server, `glue-tools`, to every Claude login it uses, so any Claude Code session (one Glue
+started, one in Terminal, the desktop app) can use it. Plan with an agent, then say "make that a goal in Glue".
+
+- `propose_goal` (a goal with its context, and phases with parts or plain parts), `propose_parts` (parts for a goal,
+  optionally a phase), `list_goals` and `read_goal` (read only).
+- **Agents never create goals.** A proposal shows on Home as "agent proposes a goal: …" with **Review** (it opens in
+  the paste box, to check and create) and **Dismiss**. Proposed parts wait on their goal's page with **Add** and
+  **Dismiss**. Proposals are kept 7 days, at most 20 per workspace.
+- A session only reaches the workspaces that use its login, and a proposal lands in the workspace of the repository
+  the session runs in (else the login's home workspace). Each login has its own key; Glue keeps only its hash.
+- Glue installs it without a click (`claude mcp add-json --scope user glue-tools`, plus the allow rule
+  `mcp__glue-tools` in that login's settings) and repairs it when Glue's port or folder changes. A session started
+  before that sees it from its next start.
+
 ## Wire the hooks (once)
 
 Click **Turn on live updates** in Settings › Live updates (or in its banner), or merge `hooks.example.json` into your user settings
