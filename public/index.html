@@ -1078,6 +1078,13 @@ dialog.heat-dlg .h-heat { margin-bottom: 0; }
 /* A goal's page: the goal with room to work on it. */
 .h-goal { max-width: 860px; padding-bottom: 32px; }
 .gp-top { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; }
+.gp-tidy { display: grid; gap: 10px; margin: 0 0 14px; padding: 12px; border-radius: var(--r-2); background: var(--fill); }
+.gp-tidy-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.gp-tidy-cols ul { display: grid; gap: 4px; margin: 6px 0 0; padding: 0; list-style: none; font-size: 12.5px; }
+.gp-tidy-cols li[data-merged="1"] { color: var(--fg-faint); text-decoration: line-through; }
+.gp-tidy-note { font-size: 11.5px; color: var(--fg-faint); }
+.gp-tidy-more { margin: 0; font-size: 12.5px; }
+@media (max-width: 720px) { .gp-tidy-cols { grid-template-columns: 1fr; } }
 .gp-back { gap: 4px; padding-left: 6px; }
 .gp-back svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .is-page .is-issue { margin: 0; padding: 0; border: 0; }
@@ -1373,6 +1380,11 @@ dialog.heat-dlg .h-heat { margin-bottom: 0; }
 .gl-paste-parts label span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .gl-paste-parts li[data-off="1"] { opacity: .5; }
 .gl-paste-parts li[data-off="1"] span { text-decoration: line-through; }
+.gl-paste-ctx { display: flex; align-items: baseline; gap: 8px; min-width: 0; padding: 0; border: 0; background: none; color: var(--fg-dim); font: inherit; font-size: 12.5px; text-align: left; cursor: pointer; }
+.gl-paste-ctx > .quiet { flex: none; font-size: 12px; }
+.gl-paste-ctx-line { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.gl-paste-ctx-all { white-space: pre-wrap; }
+.gl-paste-note { margin: 0 0 2px 24px; font-size: 11.5px; color: var(--fg-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .gl-paste-acts { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .gl-paste-keys { font-size: 11.5px; }
 @media (max-width: 720px) { .gl-paste-keys { display: none; } }
@@ -4152,15 +4164,16 @@ let goalStop = null;         // the branch whose panel is open: `${goal key}|${i
 const goalTell = new Map();  // stop key → what you are typing to that agent
 let newGoal = null;          // the title being typed for a new goal, or null
 // Paste a goal: a box on Home that takes pasted or dropped text and makes one goal of it: the first line is the goal,
-// every line under it a part (HB.pastedGoal). It shows them as you type, each part with a tick to leave it out, before
-// anything is made. "Let Claude sort it" writes Claude's goal back into the box as text, so its answer is checked and
-// edited the same way. What was in the box is kept when it closes.
-let pasteGoals = null;       // the open box: { skip: part indexes left out, busy: Claude is sorting }, or null
+// list lines under it its parts, everything else its context (HB.pastedGoal). It shows them as you type, each part with
+// a tick to leave it out, before anything is made. Prose (HB.looksProse) is handed to Claude by itself once typing
+// pauses; "Let Claude sort it" does the same for any text. Claude's goal is written back into the box as text, so its
+// answer is checked and edited the same way. What was in the box is kept when it closes.
+let pasteGoals = null;       // the open box: { skip: part indexes left out, busy: Claude is sorting, sorted: the text last sent }, or null
 let pasteDraft = '';
 const PASTE_FILE = /\.(md|markdown|txt|text|org)$/i;
 function openPaste(text) {
   if (text != null) pasteDraft = text;
-  pasteGoals = { skip: new Set(), busy: false };
+  pasteGoals = { skip: new Set(), busy: false, sorted: null, ctxOpen: false };
   newGoal = null; goalNodes.delete('new'); goalNodes.delete('paste');
   render();
   requestAnimationFrame(() => { const ta = $('gl-paste'); if (ta) { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); fit(ta); } });
@@ -4168,7 +4181,7 @@ function openPaste(text) {
 function closePaste() { pasteGoals = null; goalNodes.delete('paste'); render(); }
 function pasteNode() {
   const ta = el('textarea', { id: 'gl-paste', class: 'field gl-paste-in', rows: 5, spellcheck: 'true', 'aria-label': 'Text to make a goal from',
-    placeholder: 'Paste or drop notes, a list or a plan. The first line is the goal; every line under it becomes one of its parts.' });
+    placeholder: 'Paste or drop notes, a list or a plan. The first line is the goal; list items become its parts, the rest its context.' });
   ta.value = pasteDraft;
   const prev = el('div', { class: 'gl-paste-prev', 'aria-live': 'polite' });
   const make = el('button', { class: 'btn small gl-act', 'data-tone': 'green', type: 'button' });
@@ -4186,36 +4199,51 @@ function pasteNode() {
     sort.textContent = busy ? 'Claude is sorting…' : 'Let Claude sort it';
     sort.disabled = busy || !ta.value.trim();
     ta.readOnly = busy;
+    const ctx = goal?.notes ? goal.notes.split('\n') : [], ctxOpen = Boolean(pasteGoals?.ctxOpen);
     prev.replaceChildren(...(goal ? [el('div', { class: 'gl-paste-goal' },
       el('div', { class: 'gl-paste-title' }, el('span', { text: goal.title }), el('span', { class: 'quiet', text: goal.items.length ? `${n} of ${goal.items.length} parts` : 'no parts' })),
-      goal.items.length ? el('ul', { class: 'gl-paste-parts' }, goal.items.map((t, i) => {
+      ctx.length ? el('button', { class: 'gl-paste-ctx', type: 'button', 'aria-expanded': String(ctxOpen), title: 'Every agent that picks up a part is given this',
+        onclick: () => { if (pasteGoals) pasteGoals.ctxOpen = !ctxOpen; draw(); } },
+        el('span', { class: 'quiet', text: 'Context' }),
+        ctxOpen ? el('span', { class: 'gl-paste-ctx-all', text: goal.notes }) : el('span', { class: 'gl-paste-ctx-line', text: ctx[0] }),
+        !ctxOpen && ctx.length > 1 ? el('span', { class: 'quiet', text: `${ctx.length} lines` }) : null) : null,
+      goal.items.length ? el('ul', { class: 'gl-paste-parts' }, goal.items.map((p, i) => {
         const off = pasteGoals?.skip.has(i);
         return el('li', { 'data-off': off ? '1' : null }, el('label', {},
-          el('input', { type: 'checkbox', checked: !off, 'aria-label': `Make “${t}” a part`, onchange: (e) => { pasteGoals?.skip[e.target.checked ? 'delete' : 'add'](i); draw(); } }),
-          el('span', { text: t })));
+          el('input', { type: 'checkbox', checked: !off, 'aria-label': `Make “${p.text}” a part`, onchange: (e) => { pasteGoals?.skip[e.target.checked ? 'delete' : 'add'](i); draw(); } }),
+          el('span', { text: p.text })), p.note ? el('div', { class: 'gl-paste-note', text: p.note.replace(/\n/g, ' · ') }) : null);
       })) : null)] : []));
   };
   const create = async () => {
     if (!goal || pasteGoals?.busy) return;
     make.disabled = true;
-    const r = await isApi('import', { title: goal.title, items: parts() });
+    const r = await isApi('import', { title: goal.title, notes: goal.notes, items: parts().map(({ text, note }) => ({ text, note })) });
     if (!r.ok) { draw(); return; }
     pasteDraft = '';
     closePaste();
     openGoal(r.id);
   };
   make.onclick = create;
-  sort.onclick = async () => {
+  // Claude sorts the text in the box. Its answer replaces the text only if the box still holds what was sent: what you
+  // typed meanwhile is never overwritten. A text is sent once; sorting it again is the button's.
+  const sortNow = async () => {
     if (!pasteGoals || pasteGoals.busy || !ta.value.trim()) return;
-    const mine = pasteGoals;
-    mine.busy = true; draw();
-    const r = await isApi('sort', { text: ta.value });
+    const mine = pasteGoals, sent = ta.value;
+    mine.busy = true; mine.sorted = sent; draw();
+    const r = await isApi('sort', { text: sent });
     mine.busy = false;
     if (pasteGoals !== mine) return; // closed, or opened afresh, meanwhile
-    if (r.ok) { ta.value = pasteDraft = HB.pastedText(r.goal); mine.skip.clear(); fit(ta); }
+    if (r.ok && ta.value === sent) { ta.value = pasteDraft = mine.sorted = HB.pastedText(r.goal); mine.skip.clear(); fit(ta); }
     draw();
   };
-  ta.oninput = () => { pasteDraft = ta.value; pasteGoals?.skip.clear(); fit(ta); draw(); };
+  sort.onclick = sortNow;
+  // Prose sorts itself once typing pauses, so a pasted paragraph doesn't become a part per sentence.
+  let pause = null;
+  const autoSort = () => {
+    clearTimeout(pause);
+    pause = setTimeout(() => { if (pasteGoals && !pasteGoals.busy && ta.value !== pasteGoals.sorted && HB.looksProse(ta.value)) sortNow(); }, 900);
+  };
+  ta.oninput = () => { pasteDraft = ta.value; pasteGoals?.skip.clear(); fit(ta); draw(); autoSort(); };
   ta.onkeydown = (e) => {
     if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closePaste(); }
     else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); create(); }
@@ -4232,6 +4260,7 @@ function pasteNode() {
     f.text().then((t) => { if (pasteGoals?.busy) return; ta.value = t; ta.oninput(); ta.focus(); }, () => toast('That file could not be read.', true));
   };
   draw();
+  autoSort(); // a box opened with prose in it (pasted into + New goal) sorts it too
   return box;
 }
 /** Ask Glue's follow-up for a session (its id may be a prefix of the session's). */
@@ -5273,6 +5302,44 @@ function openGoal(id) {
   render();
   if (id) requestAnimationFrame(() => $('h-scroll')?.scrollTo({ top: 0 }));
 }
+// Tidy parts: Claude merges a goal's to-do parts that are one piece of work and moves explanation to its context. The
+// page shows the proposal as before → after; nothing changes until Apply.
+let tidying = null; // { issue, busy, proposal } for the goal being tidied, or null
+async function tidyGoal(i) {
+  tidying = { issue: i.id, busy: true, proposal: null };
+  render();
+  const r = await isApi('tidy', { issue: i.id });
+  if (tidying?.issue !== i.id) return; // cancelled, or another goal meanwhile
+  tidying = r.ok ? { issue: i.id, busy: false, proposal: r.proposal } : null;
+  render();
+}
+async function applyTidy(i) {
+  const t = tidying;
+  if (!t?.proposal || t.busy) return;
+  tidying = { ...t, busy: true }; render();
+  const r = await isApi('tidy/apply', { issue: i.id, proposal: t.proposal });
+  tidying = r.ok ? null : { ...t, busy: false };
+  render();
+}
+/** The proposal, before → after: the to-do parts as they are (struck through when merged), what they become, and
+ *  what moves to the goal's context. */
+function tidyPanel(i) {
+  const t = tidying, p = t.proposal, todo = i.items.filter((x) => x.state === 'todo');
+  const merged = new Set(p.items.filter((x) => x.from.length > 1).flatMap((x) => x.from));
+  return el('div', { class: 'gp-tidy', role: 'region', 'aria-label': 'Tidied parts' },
+    el('div', { class: 'gp-tidy-cols' },
+      el('div', {}, el('h4', { class: 'rule', text: `Now · ${todo.length} to do` }),
+        el('ul', {}, todo.map((x) => el('li', { 'data-merged': merged.has(x.id) ? '1' : null, text: x.text })))),
+      el('div', {}, el('h4', { class: 'rule', text: `Tidied · ${p.items.length}` }),
+        el('ul', {}, p.items.map((x) => el('li', {}, el('span', { text: x.text }), x.from.length > 1 ? el('span', { class: 'quiet', text: ` from ${x.from.length} parts` }) : null,
+          x.note ? el('div', { class: 'gp-tidy-note', text: x.note.replace(/\n/g, ' · ') }) : null))))),
+    p.title !== i.title ? el('p', { class: 'gp-tidy-more' }, el('span', { class: 'quiet', text: 'Title: ' }), p.title) : null,
+    p.notes ? el('p', { class: 'gp-tidy-more' }, el('span', { class: 'quiet', text: 'Adds to context: ' }), p.notes) : null,
+    el('p', { class: 'quiet gp-tidy-more', text: 'Parts being worked on and done parts stay as they are.' }),
+    el('div', { class: 'gl-paste-acts' },
+      el('button', { class: 'btn small gl-act', 'data-tone': 'green', type: 'button', disabled: t.busy, text: t.busy ? 'Applying…' : 'Apply', onclick: () => applyTidy(i) }),
+      el('button', { class: 'btn small quiet', type: 'button', text: 'Cancel', onclick: () => { tidying = null; render(); } })));
+}
 /** The open goal's page: back to the goals, its title, how far it is, then the goal as the Issues panel shows it, with
  *  its notes in full and every part's note and files shown. Hidden (the goals list shows) when no goal is open. */
 function renderGoalPage() {
@@ -5286,16 +5353,20 @@ function renderGoalPage() {
   const act = document.activeElement, typing = act?.classList?.contains('is-input') && page.contains(act) ? [act.selectionStart, act.selectionEnd] : null;
   const named = new Set(i.items.map((x) => x.sessionId).filter(Boolean));
   const done = i.items.filter((x) => x.state === 'done').length, next = i.items.find((x) => x.state === 'todo');
+  const tidy = tidying?.issue === i.id ? tidying : null, todoN = i.items.filter((x) => x.state === 'todo').length;
   const sig = JSON.stringify([i, snap.spaces, snap.sessions.filter((s) => named.has(s.sessionId)).map((s) => [s.sessionId, stateOf(s), label(s)]), [...isDoneOpen],
-    typingKey(isTyping), isSpacePick, isDeleting, [...isPickBusy]]);
+    typingKey(isTyping), isSpacePick, isDeleting, [...isPickBusy], tidy]);
   patch(page, sig, () => [
     el('div', { class: 'gp-top' },
       el('button', { class: 'btn quiet small gp-back', type: 'button', title: 'Back to the goals (Esc)', onclick: () => openGoal(null) }, svgIcon('M15 6l-6 6 6 6'), 'Goals'),
       el('span', { class: 'grow' }),
+      todoN >= 2 && !tidy?.proposal ? el('button', { class: 'btn quiet small', type: 'button', disabled: Boolean(tidy?.busy), text: tidy?.busy ? 'Claude is tidying…' : 'Tidy parts',
+        title: 'Claude merges parts that are one piece of work and moves explanation to the context. You see it before anything changes.', onclick: () => tidyGoal(i) }) : null,
       i.items.length ? el('span', { class: 'gl-prog', title: `${done} of ${i.items.length} parts done` },
         el('span', { class: 'gl-bar' }, el('i', { style: `width:${Math.round((100 * done) / i.items.length)}%` })), `${done}/${i.items.length}`) : null,
       next ? el('button', { class: 'btn small gl-act', type: 'button', disabled: isPickBusy.has(next.id), text: isPickBusy.has(next.id) ? 'Starting…' : 'Pick up next',
         title: `Start an agent on “${next.text}”`, onclick: () => pickUp(i, next) }) : null),
+    tidy?.proposal ? tidyPanel(i) : null,
     issueBlock(it, list, true)]);
   if (typing) { const inp = page.querySelector('.is-input'); if (inp && inp !== document.activeElement) { inp.focus(); try { inp.setSelectionRange(typing[0], typing[1]); } catch {} } }
 }

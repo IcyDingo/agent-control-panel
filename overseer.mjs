@@ -320,7 +320,7 @@ export const TIDY_SCHEMA = {
 export const TIDY_SYSTEM = `You work in Glue, a local control panel where someone keeps goals for their coding agents. A goal's parts still to do were split too finely: some are one piece of work, some are explanation rather than work. Tidy them into the parts the goal really has. You have no tools.
 
 - Keep the goal's title as it is, unless it is a long sentence: then say the outcome in a few words.
-- Every listed part goes into exactly one new part: give, in from, the numbers of the listed parts each new part covers. A part that is only explanation goes into the part it explains, and what it says goes to the context.
+- Every listed part goes into exactly one new part: give, in from, the numbers of the listed parts each new part covers. A part that is only explanation goes into the part it explains, and what it says goes to the context. A part that says why another part is needed, describes the problem another part solves, or names a case another part already covers is explanation, not work of its own.
 - The context (notes) is only what is new: explanation taken from the parts. Leave it empty when nothing moves there. Don't repeat the goal's existing context.
 ${GOAL_RULES}
 
