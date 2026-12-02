@@ -549,6 +549,22 @@ today's agent-minutes. Click it for the whole year in a window, a square a day (
   agent ran, failing CI logs, file names and commit subjects of the sessions it looked at. Nothing
   goes anywhere else.
 
+## Goals
+
+Home lists your goals: the outcomes you want, each with its parts (the pieces of work an agent can pick up) and its
+context (notes every agent that picks up a part is given).
+
+- **Paste a goal** makes one goal from pasted or dropped text. The first line is the goal; list lines under it
+  (bullets, numbers, boxes) are its parts, a list line indented under a part is that part's note, and every other line
+  is the goal's context. A plain list without markers makes a part of each line. Text that reads as prose (a long
+  line, or several sentences on one line) is handed to Claude (Sonnet, no tools) once you stop typing, and comes back
+  as one short goal, its context and the fewest parts that cover it. You see the goal, its context and its parts
+  before **Create goal**, and can untick any part.
+- **Tidy parts**, on a goal's page when it has two or more parts to do, asks Claude to merge the parts that are one
+  piece of work and move explanation into the context. It shows the parts now and the parts after; nothing changes
+  until **Apply**. Only parts still to do change: parts being worked on and done parts stay as they are, and a merged
+  part keeps the files of the parts it came from.
+
 ## Wire the hooks (once)
 
 Click **Turn on live updates** in Settings › Live updates (or in its banner), or merge `hooks.example.json` into your user settings
