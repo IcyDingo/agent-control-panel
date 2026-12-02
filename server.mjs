@@ -32,7 +32,7 @@ import { migrateFolders } from './migrate.mjs';
 import { createStore, countOnly, repoKey, slugId, PROVIDERS, OPENCODE } from './workspaces.mjs';
 import { createIssues, phaseNow } from './issues.mjs';
 import { createDrafts } from './drafts.mjs';
-import { goalFromTool, partsFromTool } from './toolbox.mjs';
+import { goalFromTool, partsFromTool, toolboxEntry, toolboxCurrent, allowToolbox, keyHash, TOOLBOX_NAME, TOOLBOX_ALLOW } from './toolbox.mjs';
 import { sanitizeGlue, mergeGlue } from './glue-prefs.mjs';
 import * as daemon from './daemon.mjs';
 import { terminalCommand } from './terminal.mjs';
@@ -188,7 +188,7 @@ const L = new Map();
 const makeLogin = (l) => { const p = profileAt(l.id, l.dir); return { id: l.id, label: l.label, profile: p, env: envFor(p), info: { ...describeProfile(p), label: l.label },
   setup: { claude: { state: 'unknown' }, checkedAt: 0 }, rosterSeeded: false, rosterError: null, polls: 0 }; };
 /** Reads a login's account, hooks and effort again (they change outside the panel). */
-const refreshInfo = (login) => { login.info = { ...describeProfile(login.profile), label: login.label }; if (serverUp) ensureGhHook(login); };
+const refreshInfo = (login) => { login.info = { ...describeProfile(login.profile), label: login.label }; if (serverUp) { ensureGhHook(login); ensureToolbox(login); } };
 const wsById = (id) => W.get(id) ?? null;
 /** The environment a login's processes run under; null (and so refused by run) without one. */
 const envOf = (login) => login?.env ?? null;
@@ -212,7 +212,7 @@ function syncAll() {
   for (const id of [...W.keys()]) if (!wsIds.includes(id)) { dropWorkspace(id); changed = true; }
   for (const l of logins) {
     const was = L.get(l.id);
-    if (was?.profile.dir !== l.dir) { const made = makeLogin(l); L.set(l.id, made); if (serverUp) ensureGhHook(made); changed = true; }
+    if (was?.profile.dir !== l.dir) { const made = makeLogin(l); L.set(l.id, made); if (serverUp) { ensureGhHook(made); ensureToolbox(made); } changed = true; }
     else if (was.label !== l.label) { was.label = l.label; refreshInfo(was); changed = true; }
   }
   for (const id of [...L.keys()]) if (!logins.some((l) => l.id === id)) { dropLogin(id); changed = true; }
@@ -2703,6 +2703,46 @@ function ensureGhHook(login) {
   if (r.ok && r.added) console.log(`added the GitHub-account hook to ${tilde(path.join(login.profile.dir, 'settings.json'))} (copy of the file before: ${r.backup})`);
   else if (!r.ok) console.error(`github account hook: ${r.error}`);
 }
+/** Glue's toolbox (glue-tools.mjs) in a Claude login whose sessions report here: registered at user scope with a key of
+ *  its own (Glue keeps its hash), again whenever the registration no longer matches this node, script, port or a key
+ *  Glue knows; and its allow rule in the login's settings, so its tools don't ask each time (none changes anything
+ *  until the owner clicks on Home). Never by editing .claude.json by hand: Claude Code rewrites that file. */
+const TOOLS_SCRIPT = fileURLToPath(new URL('./glue-tools.mjs', import.meta.url));
+const toolboxBusy = new Set();
+async function ensureToolbox(login) {
+  if (!login?.info?.connected || toolboxBusy.has(login.id)) return;
+  toolboxBusy.add(login.id);
+  try {
+    const p = login.profile, node = path.isAbsolute(process.argv0) ? process.argv0 : process.execPath, want = { node, script: TOOLS_SCRIPT, port: PORT };
+    let cfg = null;
+    try { cfg = JSON.parse(fs.readFileSync(p.config, 'utf8')); } catch {}
+    if (!toolboxCurrent(cfg, want, toolboxKeys()[login.id])) {
+      const key = crypto.randomBytes(32).toString('hex');
+      const entry = toolboxEntry({ ...want, login: login.id, key, electron: Boolean(process.versions.electron) });
+      const run = (args) => new Promise((done) => execFile(claudePath() ?? 'claude', args, { env: envOf(login), timeout: 30_000 }, (err, out, errOut) => done({ ok: !err, error: String(errOut || err?.message || '').trim() })));
+      await run(['mcp', 'remove', '--scope', 'user', TOOLBOX_NAME]); // an old registration, if any; none is fine
+      const r = await run(['mcp', 'add-json', '--scope', 'user', TOOLBOX_NAME, JSON.stringify(entry)]);
+      if (!r.ok) { console.error(`toolbox: could not register it in ${tilde(p.dir)}: ${r.error.slice(0, 300)}`); return; }
+      const keys = { ...toolboxKeys(), [login.id]: keyHash(key) };
+      const tmp = `${TOOLBOX_FILE}.${process.pid}.tmp`;
+      fs.mkdirSync(path.dirname(TOOLBOX_FILE), { recursive: true });
+      fs.writeFileSync(tmp, JSON.stringify({ v: 1, keys }), { mode: 0o600 });
+      fs.renameSync(tmp, TOOLBOX_FILE);
+      fs.chmodSync(TOOLBOX_FILE, 0o600);
+      console.log(`registered Glue's toolbox in ${tilde(p.dir)}`);
+    }
+    const file = path.join(p.dir, 'settings.json');
+    let settings = null;
+    try { settings = JSON.parse(small(file, 4 << 20)); } catch { return; }
+    if (!settings || typeof settings !== 'object' || Array.isArray(settings) || !allowToolbox(settings)) return;
+    const backup = `${file}.before-glue-${new Date().toISOString().replace(/[:.]/g, '-')}`;
+    fs.copyFileSync(file, backup);
+    const tmp = `${file}.glue-tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(settings, null, 2) + '\n');
+    fs.renameSync(tmp, file);
+    console.log(`allowed Glue's toolbox in ${tilde(file)} (copy of the file before: ${tilde(backup)})`);
+  } catch (e) { console.error('toolbox:', e?.message ?? e); } finally { toolboxBusy.delete(login.id); }
+}
 // ---------------------------------------------------------------- managing workspaces and logins (Settings)
 
 /** After a change to which workspace uses which login: W and L follow the store, sessions in no workspace are placed
@@ -2734,7 +2774,7 @@ function createLogin(body, ctx) {
   for (let n = 2; fs.existsSync(dir); n++) dir = `${base}-${n}`;
   try {
     fs.mkdirSync(dir, { mode: 0o700 });
-    if (provider === 'claude') fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ hooks: wantedHooks() }, null, 2) + '\n', { mode: 0o600 });
+    if (provider === 'claude') fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ hooks: wantedHooks(), permissions: { allow: [TOOLBOX_ALLOW] } }, null, 2) + '\n', { mode: 0o600 });
   } catch (e) { return { ok: false, error: String(e?.message ?? e) }; }
   const r = store.addLogin({ provider, label, dir });
   if (!r.ok) { fs.rmSync(dir, { recursive: true, force: true }); return r; } // the folder made just now, nothing else in it
@@ -4976,7 +5016,7 @@ server.listen(PORT, '127.0.0.1', () => {
   // Each workspace's overseer, here and not at load (its state is declared further down): a missing file is seeded now.
   for (const id of W.keys()) overseerOf(id);
   serverUp = true;
-  for (const login of L.values()) ensureGhHook(login); // a profile connected before the GitHub-account hook existed
+  for (const login of L.values()) { ensureGhHook(login); ensureToolbox(login); } // a profile connected before these existed
   checkSetup(true); // Settings, and later the sign-in banner, say what it finds
   pollAll().then(() => { if (looking()) checkVersions(); });
   setRosterPace(looking());

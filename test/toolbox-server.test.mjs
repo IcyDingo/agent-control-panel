@@ -29,9 +29,11 @@ const repoAt = (name) => {
 };
 const shop = repoAt('shop'), books = repoAt('books'), scratch = path.join(home, 'scratch');
 fs.mkdirSync(scratch, { recursive: true });
+// The default login is connected (its settings send this panel live updates); the contract one is not.
+const wanted = JSON.parse(fs.readFileSync(fileURLToPath(new URL('../hooks.example.json', import.meta.url)), 'utf8').replaceAll('127.0.0.1:4747/', `127.0.0.1:${PORT}/`));
 for (const dir of ['.claude', '.claude-contract']) {
   fs.mkdirSync(path.join(home, dir, 'projects'), { recursive: true });
-  fs.writeFileSync(path.join(home, dir, 'settings.json'), '{}');
+  fs.writeFileSync(path.join(home, dir, 'settings.json'), dir === '.claude' ? JSON.stringify({ hooks: wanted.hooks, permissions: { allow: ['Bash(npm test)'] } }) : '{}');
 }
 
 const calls = path.join(home, 'claude-calls.log');
@@ -43,6 +45,17 @@ const a = process.argv.slice(2), cfg = process.env.CLAUDE_CONFIG_DIR ?? null;
 if (a[0] === 'agents') { process.stdout.write('[]'); process.exit(0); }
 fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ args: a, env: cfg }) + '\\n');
 if (a[0] === 'auth') { console.log('{}'); process.exit(0); }
+// claude mcp: user-scope servers live in the login's .claude.json, as the real one keeps them.
+if (a[0] === 'mcp') {
+  const file = cfg ? path.join(cfg, '.claude.json') : path.join(process.env.HOME, '.claude.json');
+  let c = {}; try { c = JSON.parse(fs.readFileSync(file, 'utf8')); } catch {}
+  c.mcpServers ??= {};
+  if (a[1] === 'remove') { const had = Boolean(c.mcpServers[a[a.length - 1]]); delete c.mcpServers[a[a.length - 1]]; fs.writeFileSync(file, JSON.stringify(c)); process.exit(had ? 0 : 1); }
+  if (a[1] === 'add-json' && a[2] === '--scope' && a[3] === 'user') {
+    if (c.mcpServers[a[4]]) { console.error('already exists'); process.exit(1); }
+    c.mcpServers[a[4]] = JSON.parse(a[5]); fs.writeFileSync(file, JSON.stringify(c)); process.exit(0);
+  }
+}
 process.exit(1);
 `, { mode: 0o755 });
 
@@ -50,10 +63,9 @@ const prefs = path.join(home, 'panel', 'prefs.json');
 fs.mkdirSync(path.dirname(prefs));
 fs.writeFileSync(prefs, JSON.stringify({ profile: 'default', glue: { notify: { requests: false, ci: false, watcher: false }, followUps: false } }));
 fs.writeFileSync(path.join(home, 'panel', 'watcher.json'), JSON.stringify({ v: 1, enabled: false }));
-// The default login's toolbox key, as Glue keeps it (a hash). The contract login has none.
-const KEY = crypto.randomBytes(32).toString('hex');
-fs.writeFileSync(path.join(home, 'panel', 'toolbox.json'), JSON.stringify({ v: 1, keys: { default: crypto.createHash('sha256').update(KEY).digest('hex') } }));
-const toolKey = () => KEY;
+/** The toolbox's registration in the default login, as Glue made it at start. */
+const entry = () => { try { return JSON.parse(fs.readFileSync(path.join(home, '.claude.json'), 'utf8')).mcpServers?.['glue-tools'] ?? null; } catch { return null; } };
+const logged = () => { try { return fs.readFileSync(calls, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
 
 const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('CLAUDE') && !k.startsWith('ACP_')));
 const server = spawn(process.execPath, [SERVER], { env: { ...env, HOME: home, PATH: `${bin}:${env.PATH}`, ACP_PORT: String(PORT), ACP_PREFS: prefs, ACP_GITHUB: 'off' }, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -83,15 +95,37 @@ async function page(ws) {
   return { call, latest, close: () => c.abort() };
 }
 /** A toolbox call, as glue-tools.mjs makes it. */
-const tool = (verb, args, { key = toolKey(), origin } = {}) => fetch(`${BASE}/tools/${verb}`, { method: 'POST',
+const tool = (verb, args, { key = entry()?.env?.GLUE_TOOLS_KEY, origin } = {}) => fetch(`${BASE}/tools/${verb}`, { method: 'POST',
   headers: { 'content-type': 'application/json', ...(key ? { 'x-glue-tools-key': key } : {}), ...(origin ? { origin } : {}) }, body: JSON.stringify(args) })
   .then(async (x) => ({ status: x.status, ...(await x.json().catch(() => ({}))) }));
 async function until(fn, ms = 8000) { for (const end = Date.now() + ms; Date.now() < end; await pause(120)) { const v = await fn(); if (v) return v; } return null; }
 
 const D = await page('default'), C = await page('contract');
+assert.ok(await until(() => entry()), 'Glue registered its toolbox: ' + log);
 // books belongs to the contract workspace.
 assert.equal((await C.call('/api/workspace/assign', { key: 'gh:o/books', ws: ['contract'] })).ok, true);
 after(() => { D.close(); C.close(); });
+
+test('a connected login gets the toolbox and the allow rule at start, once; a login not connected gets nothing', async () => {
+  const e = entry();
+  assert.equal(e.type, 'stdio');
+  assert.equal(e.args[0], fileURLToPath(new URL('../glue-tools.mjs', import.meta.url)));
+  assert.deepEqual([e.env.GLUE_PORT, e.env.GLUE_LOGIN], [String(PORT), 'default']);
+  assert.match(e.env.GLUE_TOOLS_KEY, /^[0-9a-f]{64}$/);
+  const kept = JSON.parse(fs.readFileSync(path.join(home, 'panel', 'toolbox.json'), 'utf8'));
+  assert.equal(kept.keys.default, crypto.createHash('sha256').update(e.env.GLUE_TOOLS_KEY).digest('hex'), 'only the hash is kept');
+  assert.ok(!JSON.stringify(kept).includes(e.env.GLUE_TOOLS_KEY));
+  assert.equal((fs.statSync(path.join(home, 'panel', 'toolbox.json')).mode & 0o777).toString(8), '600');
+  const settings = JSON.parse(fs.readFileSync(path.join(home, '.claude', 'settings.json'), 'utf8'));
+  assert.deepEqual(settings.permissions.allow, ['Bash(npm test)', 'mcp__glue-tools']);
+  assert.ok(settings.hooks.Stop, 'its hooks are kept');
+  await pause(1500);
+  const adds = logged().filter((c) => c.args[0] === 'mcp' && c.args[1] === 'add-json');
+  assert.equal(adds.length, 1, 'registered once, not on every refresh');
+  assert.equal(adds[0].env, null, 'in the default login');
+  assert.ok(!logged().some((c) => c.args[0] === 'mcp' && c.env?.endsWith('.claude-contract')), 'not in a login that is not connected');
+  assert.equal(fs.existsSync(path.join(home, '.claude-contract', '.claude.json')), false);
+});
 
 test('propose_goal keeps a draft on Home; Create from it makes the goal in its folder and drops the draft', async () => {
   const r = await tool('propose_goal', { cwd: shop, title: 'Signup flow', context: 'Why.', phases: [{ title: 'Design', parts: [{ text: 'Wireframes' }] }, { title: 'Build', parts: [{ text: 'API' }] }] });

@@ -35,3 +35,31 @@ test('proposed parts for a goal: checked the same way', () => {
   assert.equal(partsFromTool([{ text: '' }]).ok, false);
   assert.equal(partsFromTool('a').ok, false);
 });
+
+test('the registration carries the port, the login and the key; it is current only while all of them match', async () => {
+  const { toolboxEntry, toolboxCurrent, keyHash } = await import('../toolbox.mjs');
+  const want = { node: '/usr/local/bin/node', script: '/app/glue-tools.mjs', port: 4747 };
+  const e = toolboxEntry({ ...want, login: 'default', key: 'k1', electron: false });
+  assert.deepEqual(e, { type: 'stdio', command: '/usr/local/bin/node', args: ['/app/glue-tools.mjs'], env: { GLUE_PORT: '4747', GLUE_LOGIN: 'default', GLUE_TOOLS_KEY: 'k1' } });
+  assert.equal(toolboxEntry({ ...want, login: 'default', key: 'k1', electron: true }).env.ELECTRON_RUN_AS_NODE, '1', 'the desktop app runs it in its own Node');
+  const cfg = (entry) => ({ projects: {}, mcpServers: { 'glue-tools': entry } });
+  assert.equal(toolboxCurrent(cfg(e), want, keyHash('k1')), true);
+  assert.equal(toolboxCurrent(cfg(e), { ...want, node: '/opt/homebrew/bin/node' }, keyHash('k1')), false, 'another node');
+  assert.equal(toolboxCurrent(cfg(e), { ...want, script: '/Applications/Glue.app/glue-tools.mjs' }, keyHash('k1')), false, 'the app moved');
+  assert.equal(toolboxCurrent(cfg(e), { ...want, port: 4800 }, keyHash('k1')), false, 'another port');
+  assert.equal(toolboxCurrent(cfg(e), want, keyHash('k2')), false, 'a key Glue no longer knows');
+  assert.equal(toolboxCurrent(cfg(e), want, undefined), false, 'no key kept');
+  assert.equal(toolboxCurrent({}, want, keyHash('k1')), false, 'not registered');
+  assert.equal(toolboxCurrent(null, want, keyHash('k1')), false);
+});
+
+test('the allow rule is added once, keeping what was there', async () => {
+  const { allowToolbox } = await import('../toolbox.mjs');
+  const s = { hooks: {}, permissions: { allow: ['Bash(npm test)'], deny: ['Bash(rm *)'] } };
+  assert.equal(allowToolbox(s), true);
+  assert.deepEqual(s.permissions, { allow: ['Bash(npm test)', 'mcp__glue-tools'], deny: ['Bash(rm *)'] });
+  assert.equal(allowToolbox(s), false, 'once');
+  const bare = {};
+  assert.equal(allowToolbox(bare), true);
+  assert.deepEqual(bare, { permissions: { allow: ['mcp__glue-tools'] } });
+});

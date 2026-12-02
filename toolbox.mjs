@@ -2,6 +2,8 @@
 // session can propose a goal or parts, and read the goals of its workspace. This file holds what the panel needs to
 // check a proposal and to register the toolbox; the routes are server.mjs's. Node standard library only.
 
+import { createHash } from 'node:crypto';
+
 const TITLE_MAX = 120, TEXT_MAX = 300, NOTE_MAX = 1000, NOTES_MAX = 4000, PARTS_MAX = 50, PHASES_MAX = 12, PHASE_MAX = 80;
 const no = (error) => ({ ok: false, error });
 const line = (v) => String(v ?? '').replace(/\s+/g, ' ').trim();
@@ -50,4 +52,32 @@ export function goalFromTool(v) {
   for (const x of loose) { const p = partOf(x); if (!p.ok) return p; items.push(p.part); }
   if (items.length > PARTS_MAX) return no(`A goal has at most ${PARTS_MAX} parts.`);
   return { ok: true, goal: { title, notes: ctx, ...(titles.length ? { phases: titles } : {}), items } };
+}
+
+// ---------------------------------------------------------------- registering the toolbox in a Claude login
+
+/** The MCP server's name in a login's config, and the rule that lets its tools run without asking each time (none of
+ *  them changes anything until the owner clicks on Home). */
+export const TOOLBOX_NAME = 'glue-tools', TOOLBOX_ALLOW = 'mcp__glue-tools';
+export const keyHash = (key) => createHash('sha256').update(String(key ?? '')).digest('hex');
+/** What `claude mcp add-json --scope user glue-tools` is given: this node, the script, and the panel's port, the
+ *  login's id and its key in the environment. */
+export function toolboxEntry({ node, script, port, login, key, electron }) {
+  return { type: 'stdio', command: node, args: [script],
+           env: { GLUE_PORT: String(port), GLUE_LOGIN: String(login), GLUE_TOOLS_KEY: String(key), ...(electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}) } };
+}
+/** Whether a login's config (`.claude.json`) already starts this toolbox: the same node, script and port, with a key
+ *  whose hash Glue kept. Anything else (an upgrade moved node or the app, another port, a lost key) registers again. */
+export function toolboxCurrent(claudeJson, { node, script, port }, kept) {
+  const e = claudeJson?.mcpServers?.[TOOLBOX_NAME];
+  return Boolean(e && kept && e.command === node && Array.isArray(e.args) && e.args[0] === script && e.env?.GLUE_PORT === String(port)
+    && typeof e.env?.GLUE_TOOLS_KEY === 'string' && keyHash(e.env.GLUE_TOOLS_KEY) === kept);
+}
+/** Add the toolbox's allow rule to a login's settings once. True when it changed them. */
+export function allowToolbox(settings) {
+  const p = settings.permissions && typeof settings.permissions === 'object' && !Array.isArray(settings.permissions) ? settings.permissions : (settings.permissions = {});
+  const allow = Array.isArray(p.allow) ? p.allow : (p.allow = []);
+  if (allow.includes(TOOLBOX_ALLOW)) return false;
+  allow.push(TOOLBOX_ALLOW);
+  return true;
 }
