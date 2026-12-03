@@ -55,6 +55,8 @@ if (a[0] === 'auth') { console.log('{}'); process.exit(0); }
 if (a[0] === 'rm' || a[0] === 'stop') process.exit(0);
 if (a[0] === '--bg' && a.includes('--resume')) { console.log('backgrounded · ' + a[a.indexOf('--resume') + 1].slice(0, 8)); process.exit(0); }
 if (a[0] === '--bg') {
+  // An orchestrator takes a while to start when the slow file says so.
+  if (fs.existsSync(${JSON.stringify(path.join(home, 'slow-orch'))}) && String(a.at(-1)).startsWith('Run the goal')) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3000);
   let n = 0; try { n = Number(fs.readFileSync(${JSON.stringify(counter)}, 'utf8')) || 0; } catch {}
   fs.writeFileSync(${JSON.stringify(counter)}, String(++n));
   console.log('backgrounded · d' + String(n).padStart(7, '0'));
@@ -158,6 +160,8 @@ test('Run starts an orchestrator in the goal\'s space in place of its watcher, a
   assert.match(a[a.indexOf('--disallowedTools') + 1], /^Edit,Write,NotebookEdit,/);
   assert.match(a[a.indexOf('--disallowedTools') + 1], /Bash\(gh pr merge:\*\)/, 'it cannot merge from its shell');
   assert.match(a.at(-1), /^Run the goal "Signup"/);
+  assert.match(a.at(-1), /write_recap/, 'it is told to recap the ready PRs it finds');
+  assert.doesNotMatch(a[a.indexOf('--allowedTools') + 1], /Bash\(git/, 'git can write files (--output): not approved ahead');
   assert.ok(lines(calls).some((c) => c.args[0] === 'stop' && c.args[1] === w.id), 'the watcher is stopped');
   key = keyIn(o);
   ORCH = sidOf(idOf(Number(fs.readFileSync(counter, 'utf8'))));
@@ -212,7 +216,9 @@ test('a part\'s PR turning ready wakes the orchestrator, which recaps that head;
   const it = await partOf(goal, A);
   assert.deepEqual([it.recap.pr, it.recap.sha, it.recap.hold, it.recap.told], [31, 'a31', false, true]);
   assert.match(it.recap.text, /^Adds the signup form\./);
-  await pause(1500);
+  const k2 = told(ORCH).length;
+  await pause(2500);
+  assert.equal(told(ORCH).length, k2, 'the recap is no news: no second wake-up');
   assert.equal(merges().length, 0, 'merging is off: the owner merges');
   assert.equal(lines(calls).filter((c) => c.args[0] === '-p').length, 0, 'no Sonnet recap: the orchestrator wrote it');
 });
@@ -223,6 +229,11 @@ test('an orchestrator that went down pauses the run; Resume starts a new one', a
   assert.match(paused ?? '', /orchestrator stopped/);
   assert.equal(orchLaunches().length, 1, 'not restarted by itself');
   assert.equal((await agent('part', { part: D, task: 'x' }, key)).ok, false, 'its key acts no more');
+  // Restarted by the owner with a reply, it keeps the orchestrator's flags.
+  const rr = await api('/api/reply', { sessionId: ORCH, text: 'Carry on.', model: 'fable' });
+  assert.equal(rr.ok, true, JSON.stringify(rr));
+  const ra = lines(calls).findLast((c) => c.args.includes('--resume') && c.args.at(-1) === 'Carry on.').args;
+  assert.match(ra[ra.indexOf('--disallowedTools') + 1] ?? '', /Bash\(gh pr merge:\*\)/, 'never the watcher\'s flags: ' + JSON.stringify(ra));
   assert.equal((await api('/api/issue/run', { issue: goal, on: true })).ok, true);
   assert.ok(await until(() => orchLaunches().length === 2), 'Resume starts another: ' + log.slice(-600));
   const k2 = keyIn(orchLaunches()[1]);
@@ -233,6 +244,21 @@ test('an orchestrator that went down pauses the run; Resume starts a new one', a
   setRoster((ro) => ro.push(job(ORCH.slice(0, 8), 'orchestrator', repoA, { status: 'idle', state: 'done', pid: alive.pid })));
   assert.ok(await until(async () => (await issueAt(goal)).orch?.sessionId === ORCH));
   assert.equal((await issueAt(goal)).run.paused, null);
+});
+
+test('turning its space\'s main agent off pauses the run: it is not started again by itself', async () => {
+  const o = orchLaunches().length;
+  assert.equal((await api('/api/main/watch', { space, on: false })).ok, true);
+  const paused = await until(async () => (await issueAt(goal)).run.paused, 10_000, 300);
+  assert.match(paused ?? '', /turned its orchestrator off/);
+  await pause(2000);
+  assert.equal(orchLaunches().length, o, 'no new one');
+  assert.equal((await api('/api/issue/run', { issue: goal, on: true })).ok, true);
+  assert.ok(await until(() => orchLaunches().length === o + 1), 'Resume starts one');
+  key = keyIn(orchLaunches().at(-1));
+  ORCH = sidOf(idOf(Number(fs.readFileSync(counter, 'utf8'))));
+  setRoster((ro) => ro.push(job(ORCH.slice(0, 8), 'orchestrator', repoA, { status: 'idle', state: 'done', pid: alive.pid })));
+  assert.ok(await until(async () => (await issueAt(goal)).orch?.sessionId === ORCH));
 });
 
 test('Stop running retires the orchestrator: off its slot, stopped, and its key opens nothing', async () => {
@@ -246,4 +272,23 @@ test('Stop running retires the orchestrator: off its slot, stopped, and its key 
   assert.ok(await until(() => partLaunches().length > n), 'Glue starts Copy itself');
   assert.equal(orchLaunches().length, o);
   await api('/api/issue/run', { issue: goal, on: false });
+});
+
+test('Stop running while its orchestrator is still launching: the launch is retired, and its key opens nothing', async () => {
+  fs.writeFileSync(path.join(home, 'slow-orch'), '1');
+  const o = orchLaunches().length, n0 = Number(fs.readFileSync(counter, 'utf8'));
+  assert.equal((await api('/api/issue/run', { issue: goal, on: true, orch: true })).ok, true);
+  await pause(1200);
+  assert.equal((await api('/api/issue/run', { issue: goal, on: false })).ok, true);
+  assert.ok(await until(() => orchLaunches().length === o + 1, 10_000), 'the launch went out');
+  fs.rmSync(path.join(home, 'slow-orch'));
+  const k = keyIn(orchLaunches().at(-1));
+  await pause(1500);
+  assert.equal((await agent('goal', {}, k)).status, 403, 'its key opens nothing');
+  assert.ok(await until(() => Number(fs.readFileSync(counter, 'utf8')) === n0 + 1), 'the launch came back');
+  await pause(500);
+  const late = idOf(n0 + 1);
+  setRoster((ro) => ro.push(job(late, 'orchestrator', repoA, { status: 'idle', state: 'done', pid: alive.pid })));
+  assert.ok(await until(() => lines(calls).some((c) => c.args[0] === 'stop' && c.args[1] === late)), 'stopped once it shows: ' + log.slice(-400));
+  assert.equal((await issueAt(goal)).orch, null);
 });

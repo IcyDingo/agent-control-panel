@@ -1452,8 +1452,8 @@ async function reply(body) {
     if (mode) args.push('--permission-mode', mode);
     // A main agent started with options of its own would come back without its tools: they are passed again. (Woken
     // with none, Claude Code gives it back the ones it was started with.)
-    const keyFile = ledBy(s) ? mainFile(store.mainOf(s.ws, ledBy(s))) : null;
-    if (keyFile && fs.existsSync(keyFile)) args.push(...MAIN_FLAGS(keyFile));
+    const lead = ledBy(s) ? store.mainOf(s.ws, ledBy(s)) : null, keyFile = lead ? mainFile(lead) : null;
+    if (keyFile && fs.existsSync(keyFile)) args.push(...(lead.goal ? ORCH_FLAGS : MAIN_FLAGS)(keyFile)); // a goal's orchestrator keeps its own
   }
   args.push('--', text);
   await refreshGhTokens().catch(() => {}); // as at a launch: the token even before the first poll
@@ -1468,7 +1468,7 @@ async function reply(body) {
     // key, the login, the switch and the count it had.
     const role = store.roleOf(s.ws, s.sessionId) === 'worker' ? { worker: true, model: store.workerModel(s.ws, s.sessionId) } : null;
     const slot = sp && store.roleOf(s.ws, s.sessionId) === 'main' ? store.mainOf(s.ws, sp) : null;
-    if (slot) store.setMain(s.ws, sp, { launchId: String(id), model: want.model ?? slot.model, repo: slot.repo, keyHash: slot.keyHash ?? null, file: slot.file ?? null, login: slot.login ?? null, spawn: slot.spawn !== false, started: slot.started ?? 0 });
+    if (slot) store.setMain(s.ws, sp, { launchId: String(id), model: want.model ?? slot.model, repo: slot.repo, keyHash: slot.keyHash ?? null, file: slot.file ?? null, login: slot.login ?? null, spawn: slot.spawn !== false, started: slot.started ?? 0, goal: slot.goal ?? null });
     else if (sp) pendingSpace.set(String(id), { ws: s.ws, space: sp, at: Date.now(), ...(role ? { role } : {}) });
   }
   else { dismissed.delete(s.sessionId); Object.assign(s, { ended: false, closedByPanel: false, note: null }); }
@@ -1849,6 +1849,7 @@ const PENDING_MS = 10 * 60_000;
 const launchedAs = (s, k) => Boolean(k) && (s.sessionId === k || s.sessionId.startsWith(k) || s.id === k);
 function claimSpaces(wsId) {
   issueTick(); // an item's agent, once it shows up; and the branches items' agents work on
+  if (orchOrphans.size) retireOrphans(wsId);
   // A main agent just started takes the slot its space kept for it, and joins the space.
   for (const a of store.awaitedMains(wsId)) {
     const s = [...sessions.values()].find((x) => x.ws === wsId && launchedAs(x, a.launchId));
@@ -2104,7 +2105,8 @@ const issueRoutes = {
     if (r.ok) {
       const i = issueIn(c.focus, id), m = orchSlot(c.focus, i);
       if (!i?.run?.on || !i.run.orch) endOrch(c.focus, id);
-      else if (b?.on === true && m?.sessionId && !isUp(sessions.get(m.sessionId))) endOrch(c.focus, id);
+      // Run again replaces one that went down, or has been gone from the board a while; one not listed yet is left be.
+      else if (b?.on === true && m?.sessionId && ((sessions.has(m.sessionId) && !isUp(sessions.get(m.sessionId))) || orchGone(m))) endOrch(c.focus, id);
       setImmediate(runTick);
     }
     return nudged(r);
@@ -2465,11 +2467,15 @@ function keepRecap(wsId, i, it, pr, value) {
 // goal (the slot's `goal`). It starts the goal's parts with start_part and writes each ready PR's recap with
 // write_recap, inside the goal's limits; Glue then alerts and merges as for any run. It changes no files and cannot
 // merge from its shell. It is retired when the run stops, ends or the goal goes; one that went down pauses the run.
-const ORCH_ALLOWED = ['mcp__glue', 'Bash(git log:*)', 'Bash(git diff:*)', 'Bash(git show:*)', 'Bash(gh pr view:*)', 'Bash(gh pr diff:*)', 'Bash(gh pr checks:*)'].join(',');
+// Read-only gh only: git log/diff/show take --output=<file>, so they are not approved ahead (the owner is asked).
+const ORCH_ALLOWED = ['mcp__glue', 'Bash(gh pr view:*)', 'Bash(gh pr diff:*)', 'Bash(gh pr checks:*)'].join(',');
 const ORCH_FLAGS = (file) => ['--mcp-config', file, '--allowedTools', ORCH_ALLOWED, '--disallowedTools', 'Edit,Write,NotebookEdit,Bash(gh pr merge:*),Bash(git push:*)'];
 const ORCH_DOWN = 'the orchestrator stopped. Resume starts a new one';
+const ORCH_OFF = 'you turned its orchestrator off. Resume starts a new one';
+const ORCH_GONE_MS = Number(process.env.ACP_ORCH_GONE_MS ?? 60_000); // a slot's session missing from the board this long is gone
+const orchMissing = new Map(); // session id → since when it is missing from the board
 /** What it is first told. Never starts with / or !. */
-const orchPrompt = (i) => `Run the goal "${flatText(i.title, 120).replace(/"/g, "'")}": read it with read_goal, start what can start now with start_part, and end your turn with a few lines on what you started and why.`;
+const orchPrompt = (i) => `Run the goal "${flatText(i.title, 120).replace(/"/g, "'")}": read it with read_goal, write the recap (write_recap) of every ready pull request it shows without one, start what can start now with start_part, and end your turn with a few lines on what you did and why.`;
 /** A goal's orchestrator slot: its space's main-agent slot, when that is this goal's. */
 function orchSlot(wsId, i) {
   if (!i?.space) return null;
@@ -2492,7 +2498,20 @@ function endOrch(wsId, goalId) {
     store.clearMain(wsId, x.id);
     dropMainFile(slot);
     if (s) retireMain(wsId, s).catch(() => null);
+    else if (slot?.launchId) orchOrphans.set(slot.launchId, { ws: wsId, at: Date.now() }); // retired once it shows
+    else if (slot?.sessionId) orchOrphans.set(slot.sessionId, { ws: wsId, at: Date.now() });
     broadcast();
+  }
+}
+/** Orchestrators retired before they showed on the board (launch id or session id → { ws, at }): stopped when they
+ *  show, for ten minutes. */
+const orchOrphans = new Map();
+function retireOrphans(wsId) {
+  for (const [k, o] of orchOrphans) {
+    if (Date.now() - o.at > PENDING_MS) { orchOrphans.delete(k); continue; }
+    if (o.ws !== wsId) continue;
+    const s = [...sessions.values()].find((x) => x.ws === wsId && launchedAs(x, k));
+    if (s) { orchOrphans.delete(k); retireMain(wsId, s).catch(() => null); }
   }
 }
 const orchStarting = new Set(); // `${ws}\0${goal}`: an orchestrator being started
@@ -2516,6 +2535,9 @@ async function startOrch(wsId, i) {
     const r = await startMain({ prompt: orchPrompt(i), cwd: i.folder, name: 'orchestrator', model: '', mode: 'default', space: sp.space, login: i.choices?.login ?? undefined },
       wsId, wsById(wsId), { goal: i.id, flags: ORCH_FLAGS });
     if (!r.ok) { if (!r.refused) loginFailed(r.error); return { ok: false, error: r.ask ? 'its folder is in no workspace' : String(r.error ?? 'no reason given') }; }
+    // Stopped, turned to Glue's own loop or deleted while it launched: retired at once (stopped when it shows).
+    const now = issueIn(wsId, i.id);
+    if (!now?.run?.on || !now.run.orch) { endOrch(wsId, i.id); return { ok: true }; }
     feed('launched', null, `Glue started the orchestrator of "${i.title.slice(0, 60)}".`, wsId);
     return { ok: true };
   } finally { orchStarting.delete(k); }
@@ -2525,16 +2547,33 @@ async function orchTick(wsId, g) {
   const m = orchSlot(wsId, g);
   if (m) {
     const s = m.sessionId ? sessions.get(m.sessionId) : null;
-    if (s && s.ws === wsId && !isUp(s)) {
+    if (m.sessionId && !s) { if (!orchMissing.has(m.sessionId)) orchMissing.set(m.sessionId, Date.now()); } else if (m.sessionId) orchMissing.delete(m.sessionId);
+    if ((s && s.ws === wsId && !isUp(s)) || orchGone(m)) {
       issues.pauseRun(wsId, g.id, ORCH_DOWN);
       feed('ended', null, `The orchestrator of "${g.title.slice(0, 60)}" stopped: its run is paused.`, wsId);
       broadcast();
     }
+    else if (s && isUp(s)) nudgeOrch(g, s);
     return;
   }
   const r = await startOrch(wsId, g);
   if (!r.ok) { issues.pauseRun(wsId, g.id, `could not start its orchestrator: ${String(r.error).slice(0, 200)}`); broadcast(); }
 }
+const orchNudged = new Set(); // `${part}@${sha}`: an orchestrator told of a ready PR whose agent has left the board
+/** A ready PR with no recap whose part's agent has left the board brings no notice: its orchestrator is told so here,
+ *  once per head. */
+function nudgeOrch(g, s) {
+  if (tellEffect(s.sessionId) !== 'send') return;
+  const due = g.items.filter((it) => it.state === 'working' && !partSession(s.ws, it)).map((it) => ({ it, p: partPr(s.ws, g, it) }))
+    .filter(({ it, p }) => p?.ready && !(it.recap?.pr === p.number && it.recap.sha === p.sha) && !orchNudged.has(`${it.id}@${p.sha}`));
+  if (!due.length) return;
+  for (const { it, p } of due) orchNudged.add(`${it.id}@${p.sha}`);
+  const list = due.map(({ it, p }) => `- [${it.id}] ${flatText(it.text, 80)}: pull request #${p.number} at head ${String(p.sha).slice(0, 12)}`).join('\n');
+  reply({ sessionId: s.sessionId, text: `Glue: ${due.length === 1 ? 'a part\'s pull request is' : `${due.length} parts' pull requests are`} ready and its agent has left the board. (An automatic notice from the panel, not typed by the owner.)\n${list}\nRead ${due.length === 1 ? 'it' : 'them'} and write the recap with write_recap.` })
+    .then((r) => r?.ok, () => false).then((ok) => { if (!ok) for (const { it, p } of due) orchNudged.delete(`${it.id}@${p.sha}`); });
+}
+/** Whether a slot's session has been missing from the board for a while (removed, or never listed again). */
+const orchGone = (m) => Boolean(m?.sessionId && !sessions.has(m.sessionId) && Date.now() - (orchMissing.get(m.sessionId) ?? Infinity) > ORCH_GONE_MS);
 /** The goal a key's orchestrator runs, or null (a watcher's key, or its goal is gone or moved to another space). */
 function orchGoal(at) {
   const slot = store.mainOf(at.ws, at.space), i = slot?.goal ? issueIn(at.ws, slot.goal) : null;
@@ -2621,6 +2660,12 @@ function agentRecap(at, body) {
   const r = keepRecap(at.ws, i, it, gh.pr, { text, hold: body.hold, why: body.hold ? why : '' });
   if (!r.ok) return no(r.error ?? 'It could not be kept.');
   return { ok: true, text: `Kept the recap of PR #${gh.pr.number}. ${body.hold ? 'It holds: Glue never merges it itself; the owner decides.' : i.run.merge ? 'Glue merges it once GitHub would.' : 'The owner merges it from the goal\'s page.'}` };
+}
+/** An agent's notice key, with its PR-ready note when there is one. Once that PR is recapped the note goes, and the
+ *  key it was told with (the same stop, plus a note) stays told: a recap is no news. */
+function noticeKeyOf(s, rn, told) {
+  const base = noticeKey(s);
+  return rn ? base + rn.key : typeof told === 'string' && told.startsWith(`${base}:pr`) ? told : base;
 }
 /** For a goal's orchestrator: a part's PR that is ready and has no recap at its head is news, as its agent's would be. */
 function readyNote(wsId, goalId, s) {
@@ -2869,12 +2914,12 @@ function mainSpaces() {
   for (const wsId of W.keys()) for (const x of store.spacesOf(wsId)) {
     if (!x.main?.sessionId) continue;
     const lead = sessions.get(x.main.sessionId);
-    out.push({ ws: wsId, space: x.id, main: { sessionId: x.main.sessionId, up: Boolean(lead && lead.ws === wsId && isUp(lead)) },
+    out.push({ ws: wsId, space: x.id, main: { sessionId: x.main.sessionId, up: Boolean(lead && lead.ws === wsId && isUp(lead)) }, ...(x.main.goal ? { cap: false } : {}),
       agents: agentsIn(wsId, x.id).map((s) => {
         const worker = store.roleOf(wsId, s.sessionId) === 'worker', rn = readyNote(wsId, x.main.goal, s);
         return { sessionId: s.sessionId, name: labelOf(s), worker, model: worker ? store.workerModel(wsId, s.sessionId) : '', state: boardState(s),
           branch: mismatched(s) ? null : placeOf(s)?.branch ?? null, said: rn ? `${s.lastMessage ?? ''}\n${rn.line}`.trim() : s.lastMessage ?? '',
-          key: noticeKey(s) + (rn?.key ?? ''), told: store.toldOf(wsId, s.sessionId) };
+          key: noticeKeyOf(s, rn, store.toldOf(wsId, s.sessionId)), told: store.toldOf(wsId, s.sessionId) };
       }) });
   }
   return out;
@@ -2882,7 +2927,7 @@ function mainSpaces() {
 /** A main agent just took its slot: what the agents in its space did before is not news (it looks at them first). */
 function markTold(wsId, spaceId) {
   const goal = store.mainOf(wsId, spaceId)?.goal;
-  for (const s of agentsIn(wsId, spaceId)) store.setTold(wsId, s.sessionId, noticeKey(s) + (readyNote(wsId, goal, s)?.key ?? ''));
+  for (const s of agentsIn(wsId, spaceId)) store.setTold(wsId, s.sessionId, noticeKeyOf(s, readyNote(wsId, goal, s), store.toldOf(wsId, s.sessionId)));
 }
 /** `{ space, on }`: whether this space's main agent may start workers, whatever Glue's own setting says. */
 function mainSpawn(body, ctx) {
@@ -2952,6 +2997,8 @@ async function mainWatch(body, ctx) {
   if (!slot) return { ok: true };
   if (!slot.sessionId) return { ok: false, error: 'Its main agent is starting. Turn it off once it shows.' };
   const s = sessions.get(slot.sessionId);
+  // A goal's orchestrator: its run pauses, else the next round would start another.
+  if (slot.goal && issueIn(ctx.focus, slot.goal)?.run?.on) issues.pauseRun(ctx.focus, slot.goal, ORCH_OFF);
   store.clearMain(ctx.focus, spaceId);
   dropMainFile(slot);
   await retireMain(ctx.focus, s);
@@ -5178,6 +5225,11 @@ async function handle(req, res) {
     let body;
     try { body = await readBody(req); } catch { return send(res, 400, { ok: false, error: 'That was not something Glue could read.' }); }
     if (AGENT_ACTS.has(url.pathname.slice(7)) && !mainActs(at)) return send(res, 200, { ok: false, error: 'The main agent of this space is not running, so its tools do nothing now.' });
+    // A goal's orchestrator acts only while its goal runs, and starts parts, never workers of its own.
+    if (AGENT_ACTS.has(url.pathname.slice(7)) && store.mainOf(at.ws, at.space)?.goal) {
+      if (url.pathname === '/agent/start') return send(res, 200, { ok: false, error: 'You start parts with start_part, not workers.' });
+      if (!orchGoal(at)?.run?.on) return send(res, 200, { ok: false, error: 'Your goal is not running, so your tools do nothing now.' });
+    }
     return send(res, 200, await fn(at, body));
   }
 

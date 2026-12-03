@@ -38,7 +38,8 @@ const RUN_OFF = { on: false, at: 2, merge: false, paused: null, orch: true };
 const atIn = (v) => Math.min(4, Math.max(1, Number.isInteger(v) ? v : 2));
 function runIn(r) {
   if (!r || typeof r !== 'object') return { ...RUN_OFF };
-  return { on: r.on === true, at: atIn(r.at), merge: r.merge === true, paused: r.on === true ? str(r.paused, 300) ?? null : null, orch: r.orch !== false };
+  return { on: r.on === true, at: atIn(r.at), merge: r.merge === true, paused: r.on === true ? str(r.paused, 300) ?? null : null,
+    orch: r.orch === undefined ? r.on !== true : r.orch !== false }; // a run kept from before orchestrators keeps Glue's own loop
 }
 /** A part's recap: Claude's read of its PR at one head, and whether the owner was told of that PR. */
 function recapIn(r) {

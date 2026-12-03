@@ -416,5 +416,8 @@ test('a run is with an orchestrator unless turned off, also for a goal kept befo
   const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
   delete raw.ws.w[0].run.orch;
   fs.writeFileSync(file, JSON.stringify(raw));
-  assert.equal(createIssues({ file }).list('w')[0].run.orch, true, 'an old run has one');
+  assert.equal(createIssues({ file }).list('w')[0].run.orch, true, 'an old goal not running gets one at its next Run');
+  raw.ws.w[0].run.on = true;
+  fs.writeFileSync(file, JSON.stringify(raw));
+  assert.equal(createIssues({ file }).list('w')[0].run.orch, false, 'one already running keeps Glue\'s own loop: an upgrade starts no Opus session');
 });
