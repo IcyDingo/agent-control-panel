@@ -37,7 +37,7 @@ test('it says hello with the brief Glue gives it; a main agent watching its spac
   for (const t of all) assert.equal(t.inputSchema.type, 'object', t.name);
   // What starting a worker takes: never a folder, a permission mode or a login.
   assert.deepEqual(Object.keys(TOOLS.find((t) => t.name === 'start_worker').inputSchema.properties), ['name', 'task', 'model']);
-  for (const t of TOOLS) for (const k of Object.keys(t.inputSchema.properties)) assert.ok(['name', 'task', 'model', 'agent', 'worker', 'turns', 'text', 'part', 'hold', 'why'].includes(k), `${t.name} takes ${k}`);
+  for (const t of TOOLS) for (const k of Object.keys(t.inputSchema.properties)) assert.ok(['name', 'task', 'model', 'agent', 'worker', 'turns', 'text', 'part', 'head', 'hold', 'why'].includes(k), `${t.name} takes ${k}`);
   // With Glue not answering it still starts, and says so; it offers no worker tools.
   const d = mk();
   const down = await d.ask({ id: 1, method: 'initialize', params: {} });
@@ -118,7 +118,7 @@ test('goal tools are offered only to an orchestrator, which gets no start_worker
   assert.deepEqual(tools.map((t) => t.name), ['list_agents', 'read_agent', 'tell_worker', 'interrupt_worker', 'read_goal', 'start_part', 'write_recap']);
   assert.deepEqual(tools.filter((t) => t.annotations?.readOnlyHint).map((t) => t.name), ['list_agents', 'read_agent', 'read_goal']);
   assert.deepEqual(Object.keys(TOOLS.find((t) => t.name === 'start_part').inputSchema.properties), ['part', 'task', 'model'], 'never a folder, a mode or a login');
-  assert.deepEqual(TOOLS.find((t) => t.name === 'write_recap').inputSchema.required, ['part', 'text', 'hold', 'why']);
+  assert.deepEqual(TOOLS.find((t) => t.name === 'write_recap').inputSchema.required, ['part', 'head', 'text', 'hold', 'why'], 'a recap is of the head it read');
   assert.ok(!TOOLS.some((t) => /merge/i.test(t.name)), 'no tool merges');
   const r = await g.ask({ id: 3, method: 'tools/call', params: { name: 'start_part', arguments: { part: 'p1', task: 'Do it.' } } });
   assert.deepEqual(g.calls.at(-1), { verb: 'part', args: { part: 'p1', task: 'Do it.' } });

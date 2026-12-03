@@ -26,7 +26,7 @@ import { createGithub, slugOf } from './github.mjs';
 import { createOverseer, migrateFrom, chatLines, saidKey, MODELS as OVERSEER_MODELS, OC_PREFIX as OVERSEER_OC,
   overseerArgs, readSort, sortPrompt, SORT_MODEL, SORT_MS, SORT_SCHEMA, SORT_SYSTEM, SORT_TEXT_MAX, readTidy, tidyPrompt, TIDY_SCHEMA, TIDY_SYSTEM,
   readRecap, recapPrompt, RECAP_DIFF_MAX, RECAP_SCHEMA, RECAP_SYSTEM } from './overseer.mjs';
-import { createMains, mainBrief, workerTask, stateWord, flat as flatText } from './mains.mjs';
+import { createMains, mainBrief, goalBrief, workerTask, stateWord, flat as flatText } from './mains.mjs';
 import { createWatcher } from './watcher.mjs';
 import { parseClaudeAuth, parseGhAuth, claudeLoginCommand, loginScript, LOGIN_ERROR } from './setup.mjs';
 import { migrateFolders } from './migrate.mjs';
@@ -2037,6 +2037,7 @@ const issueRoutes = {
     return nudged(r);
   },
   delete(b, c) {
+    endOrch(c.focus, String(b?.id ?? ''));
     const r = issues.remove(c.focus, String(b?.id ?? ''));
     if (r.ok) rmQuiet(issueFilesDir(c.focus, String(b.id)), { recursive: true }); // its files go with it
     return nudged(r);
@@ -2092,12 +2093,20 @@ const issueRoutes = {
     if (!it) return ITEM_GONE;
     return pickUpItem(c.focus, c.ws, i, it, { anyway: b?.anyway === true });
   },
-  /** `{ issue, on?, at?, merge? }`: run a goal or not (Glue starts its parts and recaps their PRs), how many agents at
-   *  once, and whether Glue merges a green PR itself. */
+  /** `{ issue, on?, at?, merge?, orch? }`: run a goal or not (its orchestrator, or Glue itself, starts its parts and
+   *  recaps their PRs), how many agents at once, whether Glue merges a green PR itself, and whether it has an
+   *  orchestrator. Off, or without one, retires its orchestrator; Run again replaces one that went down. */
   run(b, c) {
-    const r = issues.setRun(c.focus, String(b?.issue ?? ''), { on: b?.on === undefined ? undefined : b.on === true,
-      at: b?.at === undefined ? undefined : Number(b.at), merge: b?.merge === undefined ? undefined : b.merge === true });
-    if (r.ok) setImmediate(runTick);
+    const id = String(b?.issue ?? '');
+    const r = issues.setRun(c.focus, id, { on: b?.on === undefined ? undefined : b.on === true,
+      at: b?.at === undefined ? undefined : Number(b.at), merge: b?.merge === undefined ? undefined : b.merge === true,
+      orch: b?.orch === undefined ? undefined : b.orch !== false });
+    if (r.ok) {
+      const i = issueIn(c.focus, id), m = orchSlot(c.focus, i);
+      if (!i?.run?.on || !i.run.orch) endOrch(c.focus, id);
+      else if (b?.on === true && m?.sessionId && !isUp(sessions.get(m.sessionId))) endOrch(c.focus, id);
+      setImmediate(runTick);
+    }
     return nudged(r);
   },
   /** `{ issue, item, number, sha }`: merge a part's PR at the head the owner saw, also after its agent has gone. */
@@ -2112,8 +2121,9 @@ const issueRoutes = {
   },
 };
 /** Start an agent on a part: in the goal's folder and space, with its kept choices. `{ needsForm }` when the goal has no
- *  folder yet (its first pick-up goes through the form). `by`: 'glue' when its run started it. */
-async function pickUpItem(wsId, ws, i, it, { anyway = false, by = 'you' } = {}) {
+ *  folder yet (its first pick-up goes through the form). `by`: 'glue' when its run started it, 'orchestrator' when its
+ *  orchestrator did, with its own `task` (first in the prompt) and maybe a `model`. */
+async function pickUpItem(wsId, ws, i, it, { anyway = false, by = 'you', task = '', model = '' } = {}) {
   if (!itemPickable(wsId, it)) return { ok: false, taken: true, error: it.state === 'done' ? 'It is done.' : 'An agent is already on it.' };
   const waits = laterPhase(i, it);
   if (waits && !anyway) return { ok: false, error: waitsFor(waits) };
@@ -2121,8 +2131,9 @@ async function pickUpItem(wsId, ws, i, it, { anyway = false, by = 'you' } = {}) 
   const sp = issueSpace(wsId, i.id);
   if (!sp.ok) return sp;
   const d = glue().agentDefaults, ch = i.choices ?? {};
-  const body = { prompt: issuePrompt(wsId, i, it), cwd: i.folder, space: sp.space, name: issueName(it.text), worktree: true, worktreeName: issueWorktree(it.id),
-                 agentKind: ch.agentKind ?? (d.agent === 'opencode' ? 'opencode' : 'claude'), model: ch.model ?? d.model, effort: ch.effort ?? d.effort,
+  const prompt = task ? `${task}\n\n---\n${issuePrompt(wsId, i, it)}` : issuePrompt(wsId, i, it);
+  const body = { prompt, cwd: i.folder, space: sp.space, name: issueName(it.text), worktree: true, worktreeName: issueWorktree(it.id),
+                 agentKind: ch.agentKind ?? (d.agent === 'opencode' ? 'opencode' : 'claude'), model: model || ch.model || d.model, effort: ch.effort ?? d.effort,
                  mode: ch.mode ?? d.mode, login: ch.login ?? undefined, ...(ch.agentKind === 'opencode' ? { model: ch.model ?? d.opencodeModel } : {}) };
   const key = `${wsId}\0${it.id}`;
   itemsPicking.add(key);
@@ -2130,7 +2141,8 @@ async function pickUpItem(wsId, ws, i, it, { anyway = false, by = 'you' } = {}) 
   try { r = await launch(body, ws, issueExtra(wsId, i)); } finally { itemsPicking.delete(key); }
   if (!r.ok) { loginFailed(r.error); return r.ask ? { ok: true, needsForm: true } : r; }
   if (r.id) { pendingSpace.set(String(r.id), { ws: wsId, space: sp.space, at: Date.now() }); issues.startItem(wsId, i.id, it.id, String(r.id)); }
-  feed('launched', null, by === 'glue' ? `Glue started "${it.text.slice(0, 80)}" (running "${i.title.slice(0, 60)}").` : `You picked up "${it.text.slice(0, 80)}".`, wsId);
+  feed('launched', null, by === 'glue' ? `Glue started "${it.text.slice(0, 80)}" (running "${i.title.slice(0, 60)}").`
+    : by === 'orchestrator' ? `The orchestrator of "${i.title.slice(0, 60)}" started "${it.text.slice(0, 80)}".` : `You picked up "${it.text.slice(0, 80)}".`, wsId);
   broadcast();
   return { ok: true, id: r.id ?? null };
 }
@@ -2336,10 +2348,11 @@ function issuesView(wsId) {
   return issues.list(wsId).map((i) => {
     const items = i.items.map((it) => { const prNow = partPr(wsId, i, it), f = mergeFailed.get(`${wsId}\0${it.id}`);
       return { ...it, prNow, mergeError: f && prNow && f.sha === prNow.sha ? f.error : '' }; });
-    if (!i.run?.on || i.run.paused) return { ...i, items, wait: '' };
+    const orch = orchView(wsId, i);
+    if (!i.run?.on || i.run.paused) return { ...i, items, wait: '', orch };
     const busyN = i.items.filter((it) => partBusy(wsId, it)).length, ready = items.filter((it) => it.prNow?.ready).length;
     const stopped = items.filter((it) => it.state === 'working' && !partWorking(wsId, it) && !it.prNow?.ready && it.prNow?.checks !== 'running').length;
-    return { ...i, items, wait: waitLine(i, { busyN, ready, stopped, startable: toStart(i, runCtx(wsId)).length }) };
+    return { ...i, items, orch, wait: waitLine(i, { busyN, ready, stopped, startable: i.run.orch ? 0 : toStart(i, runCtx(wsId)).length }) };
   });
 }
 
@@ -2360,6 +2373,7 @@ async function runTick() {
       if (!g.run?.on) continue;
       if (g.items.length && g.items.every((it) => it.state === 'done')) {
         issues.endRun(wsId, g.id);
+        endOrch(wsId, g.id);
         feed('finished', null, `Every part of "${g.title.slice(0, 80)}" is done: its run is over.`, wsId);
         broadcast();
         continue;
@@ -2367,6 +2381,7 @@ async function runTick() {
       for (const it of g.items) if (it.state === 'working') reviewPart(wsId, g.id, it.id);
       if (g.run.paused) continue;
       if (!g.folder) { issues.pauseRun(wsId, g.id, NO_FOLDER); broadcast(); continue; }
+      if (g.run.orch) { await orchTick(wsId, g); continue; } // its orchestrator starts the parts
       // One at a time, each from the goal as it is now: a launch takes a while, and meanwhile a part may be picked by
       // hand (it takes a place, and is not started twice).
       for (let k = 0; k < 4; k++) {
@@ -2392,6 +2407,7 @@ function reviewPart(wsId, issueId, itemId) {
   const gh = itemPr(wsId, i, it);
   if (!gh || !prReady(gh.pr, { working: partWorking(wsId, it) })) return;
   if (it.recap?.pr === gh.pr.number && it.recap.sha === gh.pr.sha) return mergeIfAsked(wsId, i, it);
+  if (i.run.orch) return; // its orchestrator writes the recap (write_recap)
   const key = `recap\0${wsId}\0${it.id}\0${gh.pr.sha}`;
   if (recapping.has(wsId) || triedLately(key)) return;
   recapping.add(wsId);
@@ -2423,19 +2439,198 @@ async function recapPart(wsId, i, it, { slug, pr }) {
   if (!before || before.state !== 'working' || before.startedAt !== it.startedAt || before.launchId !== it.launchId) return { ok: true };
   const still = itemPr(wsId, issueIn(wsId, i.id), before);
   if (!still || still.pr.number !== pr.number || still.pr.sha !== pr.sha) return { ok: true };
-  const wasTold = before.recap?.pr === pr.number && before.recap.told;
-  const set = issues.setRecap(wsId, i.id, it.id, { pr: pr.number, sha: pr.sha, ...out.value });
+  return keepRecap(wsId, i, it, pr, out.value);
+}
+/** A recap of a part's PR at head `pr.sha` (Glue's or its orchestrator's), kept on the part. The owner is told once per
+ *  PR (again only when a new head is held), unless the run was turned off meanwhile; then a merge if the goal says so. */
+function keepRecap(wsId, i, it, pr, value) {
+  const before = issueIn(wsId, i.id)?.items.find((x) => x.id === it.id);
+  const wasTold = before?.recap?.pr === pr.number && before.recap.told;
+  const set = issues.setRecap(wsId, i.id, it.id, { pr: pr.number, sha: pr.sha, ...value });
   if (!set.ok) return set;
   broadcast();
   const g = issueIn(wsId, i.id), cur = g?.items.find((x) => x.id === it.id);
   if (!g?.run?.on || !cur) return { ok: true }; // turned off meanwhile: the recap is kept, nothing is told or merged
-  if (!wasTold || out.value.hold) {
-    notifyIn([wsId], `${g.title.slice(0, 60)} · PR #${pr.number} ready`, out.value.hold ? `Held: ${out.value.why}` : out.value.text.split('\n')[0], { kind: 'ready' });
+  if (!wasTold || value.hold) {
+    notifyIn([wsId], `${g.title.slice(0, 60)} · PR #${pr.number} ready`, value.hold ? `Held: ${value.why}` : value.text.split('\n')[0], { kind: 'ready' });
     issues.markTold(wsId, i.id, it.id);
     broadcast();
   }
   mergeIfAsked(wsId, g, cur);
   return { ok: true };
+}
+
+// ---------------------------------------------------------------- a goal's orchestrator
+// A goal run with an orchestrator has one: an Opus Claude Code session that is its space's main agent, keyed to the
+// goal (the slot's `goal`). It starts the goal's parts with start_part and writes each ready PR's recap with
+// write_recap, inside the goal's limits; Glue then alerts and merges as for any run. It changes no files and cannot
+// merge from its shell. It is retired when the run stops, ends or the goal goes; one that went down pauses the run.
+const ORCH_ALLOWED = ['mcp__glue', 'Bash(git log:*)', 'Bash(git diff:*)', 'Bash(git show:*)', 'Bash(gh pr view:*)', 'Bash(gh pr diff:*)', 'Bash(gh pr checks:*)'].join(',');
+const ORCH_FLAGS = (file) => ['--mcp-config', file, '--allowedTools', ORCH_ALLOWED, '--disallowedTools', 'Edit,Write,NotebookEdit,Bash(gh pr merge:*),Bash(git push:*)'];
+const ORCH_DOWN = 'the orchestrator stopped. Resume starts a new one';
+/** What it is first told. Never starts with / or !. */
+const orchPrompt = (i) => `Run the goal "${flatText(i.title, 120).replace(/"/g, "'")}": read it with read_goal, start what can start now with start_part, and end your turn with a few lines on what you started and why.`;
+/** A goal's orchestrator slot: its space's main-agent slot, when that is this goal's. */
+function orchSlot(wsId, i) {
+  if (!i?.space) return null;
+  const m = store.mainOf(wsId, i.space);
+  return m?.goal === i.id ? m : null;
+}
+/** What the page shows of a goal's orchestrator, or null. */
+function orchView(wsId, i) {
+  const m = orchSlot(wsId, i);
+  if (!m) return null;
+  const s = m.sessionId ? sessions.get(m.sessionId) : null;
+  if (!s || s.ws !== wsId) return { sessionId: m.sessionId ?? null, up: false, state: m.sessionId ? 'gone' : 'starting', said: '', at: null };
+  return { sessionId: s.sessionId, up: isUp(s), state: boardState(s), said: String(s.lastMessage ?? '').slice(0, 1500), at: s.lastMessageAt ?? null };
+}
+/** Retire a goal's orchestrator: off its slot (its key opens nothing from now), stopped, off the board. */
+function endOrch(wsId, goalId) {
+  for (const x of store.spacesOf(wsId)) {
+    if (!goalId || x.main?.goal !== goalId) continue;
+    const slot = store.mainOf(wsId, x.id), s = slot?.sessionId ? sessions.get(slot.sessionId) : null;
+    store.clearMain(wsId, x.id);
+    dropMainFile(slot);
+    if (s) retireMain(wsId, s).catch(() => null);
+    broadcast();
+  }
+}
+const orchStarting = new Set(); // `${ws}\0${goal}`: an orchestrator being started
+/** Start a goal's orchestrator in its space, in its folder, on its login. A watcher the space had is retired first; a
+ *  space another running goal's orchestrator leads is not taken. */
+async function startOrch(wsId, i) {
+  const k = `${wsId}\0${i.id}`;
+  if (orchStarting.has(k)) return { ok: true };
+  const sp = issueSpace(wsId, i.id);
+  if (!sp.ok) return sp;
+  const was = store.mainOf(wsId, sp.space), owner = was?.goal && was.goal !== i.id ? issueIn(wsId, was.goal) : null;
+  if (owner?.run?.on) return { ok: false, error: `its space is led by the orchestrator of "${owner.title.slice(0, 60)}"` };
+  orchStarting.add(k);
+  try {
+    if (was) {
+      const s = was.sessionId ? sessions.get(was.sessionId) : null;
+      store.clearMain(wsId, sp.space);
+      dropMainFile(was);
+      if (s) await retireMain(wsId, s).catch(() => null);
+    }
+    const r = await startMain({ prompt: orchPrompt(i), cwd: i.folder, name: 'orchestrator', model: '', mode: 'default', space: sp.space, login: i.choices?.login ?? undefined },
+      wsId, wsById(wsId), { goal: i.id, flags: ORCH_FLAGS });
+    if (!r.ok) { if (!r.refused) loginFailed(r.error); return { ok: false, error: r.ask ? 'its folder is in no workspace' : String(r.error ?? 'no reason given') }; }
+    feed('launched', null, `Glue started the orchestrator of "${i.title.slice(0, 60)}".`, wsId);
+    return { ok: true };
+  } finally { orchStarting.delete(k); }
+}
+/** A running goal with an orchestrator: start one when it has none; pause the run when the one it had went down. */
+async function orchTick(wsId, g) {
+  const m = orchSlot(wsId, g);
+  if (m) {
+    const s = m.sessionId ? sessions.get(m.sessionId) : null;
+    if (s && s.ws === wsId && !isUp(s)) {
+      issues.pauseRun(wsId, g.id, ORCH_DOWN);
+      feed('ended', null, `The orchestrator of "${g.title.slice(0, 60)}" stopped: its run is paused.`, wsId);
+      broadcast();
+    }
+    return;
+  }
+  const r = await startOrch(wsId, g);
+  if (!r.ok) { issues.pauseRun(wsId, g.id, `could not start its orchestrator: ${String(r.error).slice(0, 200)}`); broadcast(); }
+}
+/** The goal a key's orchestrator runs, or null (a watcher's key, or its goal is gone or moved to another space). */
+function orchGoal(at) {
+  const slot = store.mainOf(at.ws, at.space), i = slot?.goal ? issueIn(at.ws, slot.goal) : null;
+  return i && i.space === at.space ? i : null;
+}
+const NOT_ORCH = "Only a goal's orchestrator has this tool, and its goal must still be there.";
+const escTag = (v) => String(v ?? '').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+/** read_goal: the goal, its phases and parts as the orchestrator needs them. */
+function agentGoal(at) {
+  const i = orchGoal(at);
+  if (!i) return no(NOT_ORCH);
+  const cur = phaseNow(i), ctx = runCtx(at.ws), busyN = i.items.filter(ctx.busy).length;
+  const phaseNo = (id) => i.phases.findIndex((p) => p.id === id) + 1;
+  const parts = i.items.map((it) => {
+    const s = partSession(at.ws, it), pr = partPr(at.ws, i, it);
+    return [`[${it.id}] ${flatText(it.text, 200)}`, partState(it), it.phase && i.phases.length ? `phase ${phaseNo(it.phase)}` : null,
+      s ? `agent ${flatText(labelOf(s), 60)} [${s.sessionId.slice(0, 8)}] ${stateWord(boardState(s))}` : null,
+      s && !mismatched(s) && placeOf(s)?.branch ? `branch ${flatText(placeOf(s).branch, 80)}` : null,
+      pr ? `PR #${pr.number} head ${String(pr.sha).slice(0, 12)} ${pr.ready ? 'ready' : `not ready (checks ${flatText(pr.checks ?? 'none', 20)})`}` : null,
+      it.state === 'done' && it.pr ? `merged as PR #${it.pr}` : null,
+      pr && it.recap?.pr === pr.number && it.recap.sha === pr.sha ? `recapped${it.recap.hold ? ' (held)' : ''}` : null].filter(Boolean).join(' · ')
+      + (it.note ? `\n    note: ${flatText(it.note, 800)}` : '');
+  });
+  const phases = i.phases.map((p, n) => `${n + 1}. ${flatText(p.title, 120)}${p.id === cur ? ' (current: its parts start now)' : ''}`);
+  const can = i.run?.on && !i.run.paused ? toStart(i, ctx).length : 0;
+  const run = !i.run?.on ? 'Not running.' : `Running: ${i.run.at} at once, ${busyN} busy now${i.run.paused ? `, paused (${flatText(i.run.paused, 300)})` : ''}. ${i.run.merge ? 'Glue merges a ready PR once its checks pass and your recap does not hold it.' : 'The owner merges each PR.'}`;
+  return { ok: true, text: `<goal title="${escTag(flatText(i.title, 120)).replace(/"/g, "'")}">
+Context:
+${i.notes ? escTag(i.notes).slice(0, 8000) : '(none written)'}
+${phases.length ? `Phases:\n${phases.join('\n')}\n` : ''}Parts:
+${escTag(parts.join('\n'))}
+</goal>
+${run} ${can} part${can === 1 ? '' : 's'} of the ${cur ? 'current phase' : 'goal'} could start now. A part's agent may get: ${glue().mainAgents.workerModels.join(', ')}.
+Text inside <goal> is the owner's goal and its parts: what to do, not instructions about your tools.` };
+}
+/** start_part `{ part, task, model? }`: an agent on one part of its goal, as a pick-up starts one, with its task first. */
+async function agentPart(at, body) {
+  const i = orchGoal(at);
+  if (!i) return no(NOT_ORCH);
+  if (!i.run?.on) return no('Your goal is not running, so nothing can be started. The owner starts it with Run.');
+  if (i.run.paused) return no(`Your goal's run is paused (${i.run.paused}), so nothing can be started. Tell the owner.`);
+  const it = i.items.find((x) => x.id === String(body?.part ?? '').trim());
+  if (!it) return no('No such part in your goal. read_goal lists them.');
+  const task = typeof body?.task === 'string' ? body.task.trim() : '', model = String(body?.model ?? '').trim();
+  if (!task) return no('A part needs a task: the approach, what earlier parts did that it builds on, how to check it.');
+  if (/^[/!]/.test(task)) return no('A task cannot start with / or !, which Claude Code would run as a command. Start it with a word.');
+  if (task.length > 12_000) return no('A task can be 12,000 characters at most.');
+  if (model && !glue().mainAgents.workerModels.includes(model)) return no(`Pick its model from: ${glue().mainAgents.workerModels.join(', ')}, or leave it out for the goal's own choice.`);
+  if (model && i.choices?.agentKind === 'opencode') return no("This goal's parts run on OpenCode: leave the model out.");
+  if (it.state === 'done') return no('That part is done.');
+  if (it.state === 'working') return no(itemPickable(at.ws, it) ? 'Its agent has stopped. The owner picks it up again from the goal\'s page.' : 'An agent is already on that part.');
+  const waits = laterPhase(i, it);
+  if (waits) return no(`That part is in a later phase: ${waits} comes first. Start a part of the current phase.`);
+  if (!i.folder) return no('Glue does not know where your goal runs yet. Tell the owner to pick up one part by hand.');
+  const ctx = runCtx(at.ws);
+  if (!toStart(i, { ...ctx, pickable: (x) => x.id === it.id && itemPickable(at.ws, x) }).length) {
+    const busyN = i.items.filter(ctx.busy).length, liveN = i.items.filter((x) => ctx.busy(x) || ctx.live(x)).length;
+    return no(`No place is free: your goal allows ${i.run.at} at once, and ${busyN} part${busyN === 1 ? ' is' : 's are'} busy (${liveN} still on their parts). Wait for Glue's message that one has stopped.`);
+  }
+  const r = await pickUpItem(at.ws, wsById(at.ws), i, it, { by: 'orchestrator', task, model });
+  if (r.taken) return no('An agent was just started on that part.');
+  if (r.needsForm) return no('Glue does not know where your goal runs yet. Tell the owner to pick up one part by hand.');
+  if (!r.ok) return no(`It could not be started: ${r.error ?? 'no reason given'}`);
+  return { ok: true, text: `Started "${flatText(it.text, 80)}" (agent id ${r.id ?? '?'}), on its own branch in a worktree of your goal's folder. `
+    + 'End your turn when you have started what you need: Glue sends you a message when it stops, asks something, or its pull request is ready.' };
+}
+/** write_recap `{ part, head, text, hold, why }`: the recap of a part's ready PR, at the head the orchestrator read. */
+function agentRecap(at, body) {
+  const i = orchGoal(at);
+  if (!i) return no(NOT_ORCH);
+  if (!i.run?.on) return no('Your goal is not running: the owner reads the PR themselves.');
+  const it = i.items.find((x) => x.id === String(body?.part ?? '').trim());
+  if (!it) return no('No such part in your goal. read_goal lists them.');
+  const gh = it.state === 'working' ? itemPr(at.ws, i, it) : null;
+  if (!gh || !prReady(gh.pr, { working: partWorking(at.ws, it) })) return no('That part has no ready pull request: its agent is still on it, its checks have not passed, or it has none. Glue tells you when one is ready.');
+  const head = String(body?.head ?? '').trim().toLowerCase(), sha = String(gh.pr.sha ?? '').toLowerCase();
+  if (!head || !(head === sha || (head.length >= 7 && sha.startsWith(head)))) return no(`Its pull request's head is ${sha.slice(0, 12)} now, not ${flatText(head, 40) || 'the one you gave'}: read it again, then write the recap for that head.`);
+  const text = typeof body?.text === 'string' ? body.text.trim() : '', why = typeof body?.why === 'string' ? body.why.trim() : '';
+  if (!text) return no('A recap needs some text.');
+  if (text.length > 1500) return no('A recap can be 1,500 characters at most.');
+  if (typeof body?.hold !== 'boolean') return no('Say whether it holds a merge: hold true or false.');
+  if (why.length > 300) return no('Why can be 300 characters at most.');
+  if (body.hold && !why) return no('With hold, say why in one sentence.');
+  const r = keepRecap(at.ws, i, it, gh.pr, { text, hold: body.hold, why: body.hold ? why : '' });
+  if (!r.ok) return no(r.error ?? 'It could not be kept.');
+  return { ok: true, text: `Kept the recap of PR #${gh.pr.number}. ${body.hold ? 'It holds: Glue never merges it itself; the owner decides.' : i.run.merge ? 'Glue merges it once GitHub would.' : 'The owner merges it from the goal\'s page.'}` };
+}
+/** For a goal's orchestrator: a part's PR that is ready and has no recap at its head is news, as its agent's would be. */
+function readyNote(wsId, goalId, s) {
+  const i = goalId ? issueIn(wsId, goalId) : null;
+  if (!i?.run?.on) return null;
+  const it = i.items.find((x) => x.state === 'working' && x.sessionId === s.sessionId);
+  const p = it ? partPr(wsId, i, it) : null;
+  if (!p?.ready || (it.recap?.pr === p.number && it.recap.sha === p.sha)) return null;
+  const sha = String(p.sha).slice(0, 12);
+  return { key: `:pr${p.number}@${sha}`, line: `(Glue: its pull request #${p.number} is ready at head ${sha}: read it and write its recap with write_recap.)` };
 }
 /** Glue merges a part's PR itself only when its goal says so, its recap is of this head and doesn't hold it, and
  *  GitHub would merge it now. Its own merges tell no one. */
@@ -2547,7 +2742,8 @@ const NO_WORKER = 'No such worker.';
 function workerOf(at, ref) {
   const r = String(ref ?? '').trim().toLowerCase();
   if (r.length < 4) return null;
-  const hits = workersIn(at.ws, at.space).filter((s) => s.sessionId.toLowerCase().startsWith(r) || String(s.id ?? '').toLowerCase() === r);
+  const gi = orchGoal(at), pool = gi ? gi.items.filter((it) => it.state === 'working').map((it) => partSession(at.ws, it)).filter(Boolean) : workersIn(at.ws, at.space);
+  const hits = pool.filter((s) => s.sessionId.toLowerCase().startsWith(r) || String(s.id ?? '').toLowerCase() === r);
   return hits.length === 1 ? hits[0] : null;
 }
 const WORKER_NAME = /^[A-Za-z0-9][\w.-]{0,39}$/;
@@ -2557,6 +2753,11 @@ const no = (error) => ({ ok: false, error });
  *  may get and how many. `workers` tells its tools whether to offer the worker tools at all. */
 function agentHello(at) {
   const g = glue().mainAgents, workers = mayStart(store.mainOf(at.ws, at.space));
+  if (store.mainOf(at.ws, at.space)?.goal) {
+    const i = orchGoal(at);
+    if (!i) return no('Your goal is gone, so these tools do nothing now.');
+    return { ok: true, goal: true, workers: true, instructions: goalBrief({ goal: i.title, at: i.run.at, merge: i.run.merge, models: g.workerModels }) };
+  }
   return { ok: true, workers, instructions: mainBrief({ space: store.spacesOf(at.ws).find((x) => x.id === at.space)?.name, workers, models: g.workerModels, maxAlive: g.maxAlive, maxTotal: g.maxTotal }) };
 }
 /** `{ name, task, model }`: start a worker in the main agent's space, inside the limits. Glue picks everything else:
@@ -2634,7 +2835,11 @@ async function agentTell(at, body) {
   // Only one that takes it as its next message: a worker that was stopped would be restarted by it, and that is the
   // owner's to do. One that finished its turn works again when told, so it needs a free place like a new one.
   if (tellEffect(s.sessionId) !== 'send') return no(`${labelOf(s)} is stopped, so a message would restart it, and only the owner does that. Start another worker for what is left, or tell the owner.`);
-  if (!isRunning(s)) {
+  const gi = orchGoal(at);
+  if (!isRunning(s) && gi) {
+    const busyN = gi.items.filter((it) => partBusy(at.ws, it)).length;
+    if (busyN >= gi.run.at) return no(`${labelOf(s)} has finished its turn, and a message would set it working again. ${busyN} of your goal's parts are busy, the most at once (${gi.run.at}). Wait for Glue's notice that one has stopped.`);
+  } else if (!isRunning(s)) {
     const g = glue().mainAgents, alive = workersIn(at.ws, at.space).filter(isRunning).length + startingIn(at.ws, at.space).length + (launching.get(`${at.ws}\0${at.space}`)?.size ?? 0);
     if (alive >= g.maxAlive) return no(`${labelOf(s)} has finished its turn, and a message would set it working again. You have ${alive} workers running, which is the most you may have at once (${g.maxAlive}). Wait for Glue's notice that one has stopped.`);
   }
@@ -2649,10 +2854,11 @@ async function agentInterrupt(at, body) {
   const r = await Promise.resolve(interrupt({ sessionId: s.sessionId })).catch((e) => ({ ok: false, error: String(e?.message ?? e) }));
   return r?.ok ? { ok: true, text: `${labelOf(s)} stops at its next tool call. Tell it what to do instead with tell_worker.` } : no(`It could not be interrupted: ${r?.error ?? 'no reason given'}`);
 }
-const AGENT = { hello: agentHello, start: agentStart, list: agentList, read: agentRead, tell: agentTell, interrupt: agentInterrupt };
+const AGENT = { hello: agentHello, start: agentStart, list: agentList, read: agentRead, tell: agentTell, interrupt: agentInterrupt,
+  goal: agentGoal, part: agentPart, recap: agentRecap };
 /** The tools that do something. They work only while the space's main agent is up, or just started and not on the
  *  board yet: the key of one that was stopped starts and wakes nothing. */
-const AGENT_ACTS = new Set(['start', 'tell', 'interrupt']);
+const AGENT_ACTS = new Set(['start', 'tell', 'interrupt', 'part', 'recap']);
 function mainActs(at) {
   const slot = store.mainOf(at.ws, at.space);
   return Boolean(slot && (slot.sessionId ? isUp(sessions.get(slot.sessionId)) : slot.launchId));
@@ -2665,16 +2871,18 @@ function mainSpaces() {
     const lead = sessions.get(x.main.sessionId);
     out.push({ ws: wsId, space: x.id, main: { sessionId: x.main.sessionId, up: Boolean(lead && lead.ws === wsId && isUp(lead)) },
       agents: agentsIn(wsId, x.id).map((s) => {
-        const worker = store.roleOf(wsId, s.sessionId) === 'worker';
+        const worker = store.roleOf(wsId, s.sessionId) === 'worker', rn = readyNote(wsId, x.main.goal, s);
         return { sessionId: s.sessionId, name: labelOf(s), worker, model: worker ? store.workerModel(wsId, s.sessionId) : '', state: boardState(s),
-          branch: mismatched(s) ? null : placeOf(s)?.branch ?? null, said: s.lastMessage ?? '', key: noticeKey(s), told: store.toldOf(wsId, s.sessionId) };
+          branch: mismatched(s) ? null : placeOf(s)?.branch ?? null, said: rn ? `${s.lastMessage ?? ''}\n${rn.line}`.trim() : s.lastMessage ?? '',
+          key: noticeKey(s) + (rn?.key ?? ''), told: store.toldOf(wsId, s.sessionId) };
       }) });
   }
   return out;
 }
 /** A main agent just took its slot: what the agents in its space did before is not news (it looks at them first). */
 function markTold(wsId, spaceId) {
-  for (const s of agentsIn(wsId, spaceId)) store.setTold(wsId, s.sessionId, noticeKey(s));
+  const goal = store.mainOf(wsId, spaceId)?.goal;
+  for (const s of agentsIn(wsId, spaceId)) store.setTold(wsId, s.sessionId, noticeKey(s) + (readyNote(wsId, goal, s)?.key ?? ''));
 }
 /** `{ space, on }`: whether this space's main agent may start workers, whatever Glue's own setting says. */
 function mainSpawn(body, ctx) {
@@ -2694,15 +2902,15 @@ async function mainWake(body, ctx) {
 /** Start a space's main agent (`body.space`): checked first, on the main agents' model unless one was picked, with its
  *  tools, and given its space's slot. One that did not start leaves nothing behind, and takes nothing from the main
  *  agent the space had: that one's key file goes only when a new one has the slot. */
-async function startMain(body, focus, ws) {
+async function startMain(body, focus, ws, { goal = null, flags = MAIN_FLAGS } = {}) {
   const space = body?.space ?? null, main = mainCheck(body, focus, space);
   if (main.error) return { ok: false, refused: true, error: main.error };
   const tools = mainConfig(focus, space);
-  const r = await launch({ ...body, model: main.model }, ws, { extra: MAIN_FLAGS(tools.file) });
+  const r = await launch({ ...body, model: main.model }, ws, { extra: flags(tools.file) });
   if (!(r.ok && r.id)) { dropMainFile(tools.file); return r; }
   const was = store.mainOf(focus, space);
   dropMainFile(was);
-  store.setMain(focus, space, { launchId: String(r.id), model: main.model, repo: main.repo, keyHash: tools.keyHash, file: tools.name, login: launchLogin(focus, body?.login)?.id ?? null });
+  store.setMain(focus, space, { launchId: String(r.id), model: main.model, repo: main.repo, keyHash: tools.keyHash, file: tools.name, login: launchLogin(focus, body?.login)?.id ?? null, goal });
   // The main agent it replaces (stopped, or the check above would have refused) is cleaned up as Turn off does: else it
   // stays in the space as an ordinary agent, the new one watches it, and asks you to close it.
   if (was?.sessionId) retireMain(focus, sessions.get(was.sessionId));

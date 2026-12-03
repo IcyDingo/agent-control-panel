@@ -133,7 +133,7 @@ test('a goal with no folder pauses its run with why, and starts nothing', async 
   A = (await api('/api/issue/item/add', { issue: goal, text: 'Form' })).id;
   B = (await api('/api/issue/item/add', { issue: goal, text: 'Emails' })).id;
   C = (await api('/api/issue/item/add', { issue: goal, text: 'Tests' })).id;
-  const r = await api('/api/issue/run', { issue: goal, on: true });
+  const r = await api('/api/issue/run', { issue: goal, on: true, orch: false }); // Glue's own loop: no orchestrator
   assert.equal(r.ok, true, JSON.stringify(r));
   const paused = await until(async () => (await issueAt(goal)).run.paused);
   assert.match(paused ?? '', /pick up one part by hand first/);

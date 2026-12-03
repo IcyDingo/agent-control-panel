@@ -44,9 +44,10 @@ export const TOOLS = [
       task: str('What you want this agent to do, written to stand on its own: the approach, what earlier parts did that it builds on, how to check it.', { maxLength: 12000 }),
       model: str('Optional: its model, from the ones read_goal lists. Without it, the goal\'s own choice.') } } },
   { name: 'write_recap', verb: 'recap', goal: true,
-    description: 'Write the recap of a part\'s ready pull request, at the head read_goal shows: what the owner reads before pressing Merge. Glue tells the owner once per PR. hold: true when it looks risky to merge without a person reading it, or is not what the part asked; Glue then never merges it itself.',
-    inputSchema: { type: 'object', additionalProperties: false, required: ['part', 'text', 'hold', 'why'], properties: {
+    description: 'Write the recap of a part\'s ready pull request, for the head read_goal shows (the one you read): what the owner reads before pressing Merge. Glue tells the owner once per PR. hold: true when it looks risky to merge without a person reading it, or is not what the part asked; Glue then never merges it itself.',
+    inputSchema: { type: 'object', additionalProperties: false, required: ['part', 'head', 'text', 'hold', 'why'], properties: {
       part: str('The part\'s id.'),
+      head: str('The head commit of the PR you read, as read_goal shows it (12 characters will do). Glue refuses a recap of a head that is no longer the PR\'s.'),
       text: str('The recap, plain words, about 8 short lines: first what the PR does in one sentence, then what to check before merging.', { maxLength: 1500 }),
       hold: { type: 'boolean', description: 'Whether to hold a merge Glue would make itself.' },
       why: str('With hold: why, in one sentence. Otherwise empty.', { maxLength: 300 }) } } },
