@@ -4489,7 +4489,7 @@ function stopSig(b) {
   const sid = b.s?.sessionId, f = sid ? followOf(sid) : null, pr = b.s?.gh?.pr;
   return JSON.stringify([sid, b.tip.kind, sid && reqsOf(sid).map((p) => [p.id, reqOpen.has(p.id)]), sid && reqErr.get(sid), sid && (fuBusy.get(sid) ?? (f && fuBusy.get(f.sessionId))),
     f && [f.at, f.verdict, f.ask, f.reply, f.sending, f.how, fuSure.has(f.sessionId)], sid && armed?.key === 'merge:' + sid, b.s && stateOf(b.s) === 'busy', pr?.number, pr?.checks, b.s && mergeable(pr),
-    b.item && [b.item.recap, b.item.prNow, armed?.key === 'pmerge:' + b.item.id, partMerging.get(b.item.id)]]);
+    b.item && [b.item.recap, b.item.prNow, b.item.mergeError, armed?.key === 'pmerge:' + b.item.id, partMerging.get(b.item.id)]]);
 }
 /** Forget per-agent state whose moment has passed: a 'Sent.' once its follow-up is gone, a 'Merged' once the PR is no
  *  longer open to merge, request cards and errors once their request is answered, drafts of follow-ups that went. */
@@ -4689,6 +4689,7 @@ function recapCard(item) {
   if (!i || !p || !r) return el('div', { class: 'gl-stop' }, el('p', { class: 'quiet', text: 'Its recap is not there any more.' }));
   return el('div', { class: 'gl-stop gl-recap', 'data-hold': r.hold ? '' : null },
     r.hold ? el('p', { class: 'gl-why', text: `Held: ${r.why || 'Claude asks you to read it first.'}` }) : null,
+    item.mergeError ? el('p', { class: 'gl-why', text: `Glue could not merge it: ${item.mergeError}` }) : null,
     el('p', { class: 'gl-recap-t', text: r.text }),
     el('div', { class: 'gl-stop-row' },
       p.mergeNow ? partMergeBtn(i, item) : el('span', { class: 'quiet', text: `PR #${p.number} ${p.why}` }),

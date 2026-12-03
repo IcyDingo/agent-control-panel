@@ -11,14 +11,16 @@ const NOT_NOW = { BLOCKED: 'waits for a review or a required check', BEHIND: 'is
 /**
  * The parts to start now: to-do parts of the phase that hands out work (all parts without phases), in the goal's order,
  * that can be picked up, as many as places are free. A place is taken by a part whose agent is busy; one waiting on
- * the owner, or finished, takes none. Nothing while the run is off or paused.
+ * the owner, or finished, takes none. Still, a goal never has more than twice `at` agents live (busy or waiting on the
+ * owner, `live`), so permissions left unanswered don't let it start its whole phase. Nothing while the run is off or
+ * paused.
  * @param {object} issue a goal, with `run`
- * @param {{ busy: Function, pickable: Function, phaseNow: Function }} c
+ * @param {{ busy: Function, live?: Function, pickable: Function, phaseNow: Function }} c
  */
-export function toStart(issue, { busy, pickable, phaseNow }) {
+export function toStart(issue, { busy, live = busy, pickable, phaseNow }) {
   const run = issue?.run;
   if (!run?.on || run.paused) return [];
-  const free = run.at - issue.items.filter((it) => busy(it)).length;
+  const free = Math.min(run.at - issue.items.filter((it) => busy(it)).length, 2 * run.at - issue.items.filter((it) => busy(it) || live(it)).length);
   if (free <= 0) return [];
   const cur = issue.phases?.length ? phaseNow(issue) : null;
   if (issue.phases?.length && !cur) return [];

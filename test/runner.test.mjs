@@ -62,3 +62,11 @@ test('the waiting line counts PRs to merge and stopped parts', () => {
   assert.equal(waitLine(g, { busyN: 0, ready: 0, stopped: 2, startable: 0 }), 'Waiting on you: 2 parts stopped');
   assert.equal(waitLine(g, { busyN: 0, ready: 0, stopped: 0, startable: 0 }), '', 'nothing to say');
 });
+
+test('agents waiting on the owner free their places, but a goal never has more than twice at live', () => {
+  const g = goal(['a', 'b', 'c', 'd', 'e', 'f'].map((id, k) => part(id, null, k < 3 ? 'working' : 'todo')));
+  const waiting = ['a', 'b', 'c'];
+  const c = { ...ctx([]), live: (it) => waiting.includes(it.id) };
+  assert.deepEqual(toStart(g, c), ['d'], 'three waiting, at 2: one more, to four live');
+  assert.deepEqual(toStart(g, ctx([])), ['d', 'e'], 'without live, as before');
+});

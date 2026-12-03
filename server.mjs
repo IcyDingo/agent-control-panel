@@ -2114,7 +2114,7 @@ const issueRoutes = {
 /** Start an agent on a part: in the goal's folder and space, with its kept choices. `{ needsForm }` when the goal has no
  *  folder yet (its first pick-up goes through the form). `by`: 'glue' when its run started it. */
 async function pickUpItem(wsId, ws, i, it, { anyway = false, by = 'you' } = {}) {
-  if (!itemPickable(wsId, it)) return { ok: false, error: it.state === 'done' ? 'It is done.' : 'An agent is already on it.' };
+  if (!itemPickable(wsId, it)) return { ok: false, taken: true, error: it.state === 'done' ? 'It is done.' : 'An agent is already on it.' };
   const waits = laterPhase(i, it);
   if (waits && !anyway) return { ok: false, error: waitsFor(waits) };
   if (!i.folder) return { ok: true, needsForm: true };
@@ -2322,7 +2322,7 @@ function partBusy(wsId, it) {
 }
 /** Whether a part's agent is still on it: starting, busy, or waiting on the owner. Its PR isn't ready before it stops. */
 const partWorking = (wsId, it) => (it.sessionId ? Boolean(partSession(wsId, it)) && isRunning(partSession(wsId, it)) : partBusy(wsId, it));
-const runCtx = (wsId) => ({ busy: (it) => partBusy(wsId, it), pickable: (it) => itemPickable(wsId, it), phaseNow });
+const runCtx = (wsId) => ({ busy: (it) => partBusy(wsId, it), live: (it) => partWorking(wsId, it), pickable: (it) => itemPickable(wsId, it), phaseNow });
 /** What the page shows of a part's PR: its head, whether it is ready (recapped), whether GitHub would merge it now. */
 function partPr(wsId, i, it) {
   if (it.state !== 'working') return null;
@@ -2334,7 +2334,8 @@ function partPr(wsId, i, it) {
 /** A workspace's goals for the page: each part with its PR, a running goal with what it waits on the owner for. */
 function issuesView(wsId) {
   return issues.list(wsId).map((i) => {
-    const items = i.items.map((it) => ({ ...it, prNow: partPr(wsId, i, it) }));
+    const items = i.items.map((it) => { const prNow = partPr(wsId, i, it), f = mergeFailed.get(`${wsId}\0${it.id}`);
+      return { ...it, prNow, mergeError: f && prNow && f.sha === prNow.sha ? f.error : '' }; });
     if (!i.run?.on || i.run.paused) return { ...i, items, wait: '' };
     const busyN = i.items.filter((it) => partBusy(wsId, it)).length, ready = items.filter((it) => it.prNow?.ready).length;
     const stopped = items.filter((it) => it.state === 'working' && !partWorking(wsId, it) && !it.prNow?.ready && it.prNow?.checks !== 'running').length;
@@ -2346,6 +2347,8 @@ let runTicking = false;
 const recapping = new Set(); // workspaces with a recap under way: one at a time each
 const runTried = new Map(); // a recap or a merge that failed, by its key → when: tried again after RUN_RETRY_MS
 const RUN_RETRY_MS = 10 * 60_000;
+const mergeFailed = new Map(); // `${ws}\0${item}` → { sha, error }: a merge Glue tried and GitHub refused, for that head
+const merging = new Set(); // `${slug}#${number}`: a merge of Glue's under way
 const triedLately = (key) => Date.now() - (runTried.get(key) ?? -Infinity) < RUN_RETRY_MS;
 /** One round of every running goal: the run ends when every part is done; ready PRs get their recap; free places get
  *  the next parts. Starts go one at a time; a part that can't start pauses the run, with why. */
@@ -2364,10 +2367,15 @@ async function runTick() {
       for (const it of g.items) if (it.state === 'working') reviewPart(wsId, g.id, it.id);
       if (g.run.paused) continue;
       if (!g.folder) { issues.pauseRun(wsId, g.id, NO_FOLDER); broadcast(); continue; }
-      for (const id of toStart(g, runCtx(wsId))) {
-        const i = issueIn(wsId, g.id), it = i?.items.find((x) => x.id === id);
-        if (!i?.run?.on || i.run.paused || !it || it.state !== 'todo') break;
+      // One at a time, each from the goal as it is now: a launch takes a while, and meanwhile a part may be picked by
+      // hand (it takes a place, and is not started twice).
+      for (let k = 0; k < 4; k++) {
+        const i = issueIn(wsId, g.id);
+        if (!i?.run?.on || i.run.paused || !i.folder) break;
+        const it = i.items.find((x) => x.id === toStart(i, runCtx(wsId))[0]);
+        if (!it) break;
         const r = await pickUpItem(wsId, wsById(wsId), i, it, { by: 'glue' });
+        if (r.taken) continue;
         if (!r.ok || r.needsForm) {
           issues.pauseRun(wsId, i.id, r.needsForm ? NO_FOLDER : `could not start "${it.text.slice(0, 60)}": ${String(r.error ?? '').slice(0, 200)}`);
           broadcast();
@@ -2383,7 +2391,7 @@ function reviewPart(wsId, issueId, itemId) {
   if (!i?.run?.on || !it) return;
   const gh = itemPr(wsId, i, it);
   if (!gh || !prReady(gh.pr, { working: partWorking(wsId, it) })) return;
-  if (it.recap?.pr === gh.pr.number && it.recap.sha === gh.pr.sha) return mergeIfAsked(wsId, i, it, gh);
+  if (it.recap?.pr === gh.pr.number && it.recap.sha === gh.pr.sha) return mergeIfAsked(wsId, i, it);
   const key = `recap\0${wsId}\0${it.id}\0${gh.pr.sha}`;
   if (recapping.has(wsId) || triedLately(key)) return;
   recapping.add(wsId);
@@ -2411,7 +2419,10 @@ async function recapPart(wsId, i, it, { slug, pr }) {
   const out = readRecap(r);
   if (!out.ok) return out;
   const before = issueIn(wsId, i.id)?.items.find((x) => x.id === it.id);
-  if (!before) return { ok: true };
+  // Picked up again, done, or on another PR meanwhile: this recap is of work the part no longer has.
+  if (!before || before.state !== 'working' || before.startedAt !== it.startedAt || before.launchId !== it.launchId) return { ok: true };
+  const still = itemPr(wsId, issueIn(wsId, i.id), before);
+  if (!still || still.pr.number !== pr.number || still.pr.sha !== pr.sha) return { ok: true };
   const wasTold = before.recap?.pr === pr.number && before.recap.told;
   const set = issues.setRecap(wsId, i.id, it.id, { pr: pr.number, sha: pr.sha, ...out.value });
   if (!set.ok) return set;
@@ -2423,20 +2434,23 @@ async function recapPart(wsId, i, it, { slug, pr }) {
     issues.markTold(wsId, i.id, it.id);
     broadcast();
   }
-  mergeIfAsked(wsId, g, cur, { slug, pr });
+  mergeIfAsked(wsId, g, cur);
   return { ok: true };
 }
 /** Glue merges a part's PR itself only when its goal says so, its recap is of this head and doesn't hold it, and
  *  GitHub would merge it now. Its own merges tell no one. */
-function mergeIfAsked(wsId, i, it, { slug, pr }) {
-  if (!i.run?.on || !i.run.merge || !it.recap || it.recap.hold || it.recap.pr !== pr.number || it.recap.sha !== pr.sha || !mergeNow(pr).ok) return;
-  const key = `merge\0${slug}#${pr.number}@${pr.sha}`;
-  if (triedLately(key)) return;
-  runTried.set(key, Date.now()); // once per head; a failure waits RUN_RETRY_MS like a recap's
-  github.merge({ slug, number: pr.number, sha: pr.sha }).then((r) => {
-    if (r.ok) feed('finished', null, `Glue merged PR #${pr.number} for "${it.text.slice(0, 80)}".`, wsId);
-    else console.error('run merge:', r.error);
-  }, (e) => console.error('run merge:', e?.message ?? e));
+function mergeIfAsked(wsId, i, it) {
+  if (!i.run?.on || !i.run.merge || it.state !== 'working' || !it.recap || it.recap.hold) return;
+  const gh = itemPr(wsId, i, it), pr = gh?.pr; // the PR as GitHub shows it now, never one handed along
+  if (!pr || it.recap.pr !== pr.number || it.recap.sha !== pr.sha || !mergeNow(pr).ok) return;
+  const fk = `${wsId}\0${it.id}`, mk = `${gh.slug}#${pr.number}`;
+  if (mergeFailed.get(fk)?.sha === pr.sha || merging.has(mk)) return; // refused at this head: the owner decides
+  merging.add(mk);
+  const failed = (error) => { mergeFailed.set(fk, { sha: pr.sha, error: String(error ?? 'GitHub did not merge it.').slice(0, 300) }); console.error('run merge:', error); broadcast(); };
+  github.merge({ slug: gh.slug, number: pr.number, sha: pr.sha }).then((r) => {
+    if (r.ok) { mergeFailed.delete(fk); feed('finished', null, `Glue merged PR #${pr.number} for "${it.text.slice(0, 80)}".`, wsId); }
+    else failed(r.error);
+  }, (e) => failed(e?.message ?? e)).finally(() => merging.delete(mk));
 }
 
 // ---------------------------------------------------------------- main agents

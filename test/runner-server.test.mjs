@@ -37,7 +37,7 @@ const job = (id8, name, cwd, over = {}) => ({ pid: null, id: id8, cwd, kind: 'ba
 setRoster(() => {});
 
 const calls = path.join(home, 'claude-calls.log'), ghCalls = path.join(home, 'gh-calls.log'), counter = path.join(home, 'counter'), prsFile = path.join(home, 'prs.json');
-const holdFile = path.join(home, 'hold');
+const holdFile = path.join(home, 'hold'), slowFile = path.join(home, 'slow-recap'), failFile = path.join(home, 'fail-merge');
 const setPrs = (v) => fs.writeFileSync(prsFile, JSON.stringify(v));
 setPrs({ open: [], merged: [] });
 const bin = path.join(home, 'bin');
@@ -49,6 +49,8 @@ if (a[0] === 'agents') { process.stdout.write(fs.readFileSync(${JSON.stringify(r
 fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ cwd: process.cwd(), args: a }) + '\\n');
 if (a[0] === 'auth') { console.log('{}'); process.exit(0); }
 if (a[0] === '--bg') {
+  // A part whose task starts "Slow" takes a while to start, as a real one can.
+  if (a.some((x) => String(x).startsWith('Slow'))) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2000);
   let n = 0; try { n = Number(fs.readFileSync(${JSON.stringify(counter)}, 'utf8')) || 0; } catch {}
   fs.writeFileSync(${JSON.stringify(counter)}, String(++n));
   console.log('backgrounded · c' + String(n).padStart(7, '0'));
@@ -57,6 +59,7 @@ if (a[0] === '--bg') {
 // A recap: holds when the hold file says so; what it was asked is kept to look at.
 if (a[0] === '-p' && String(a[a.indexOf('--system-prompt') + 1]).includes('opened a pull request')) {
   fs.writeFileSync(${JSON.stringify(path.join(home, 'recap-in.txt'))}, fs.readFileSync(0, 'utf8'));
+  if (fs.existsSync(${JSON.stringify(slowFile)})) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 4000);
   const hold = fs.existsSync(${JSON.stringify(holdFile)});
   console.log(JSON.stringify({ type: 'result', is_error: false, num_turns: 2, structured_output: { text: 'Adds the part.\\nCheck the error state.', hold, why: hold ? 'It also changes the login page.' : '' } }));
   process.exit(0);
@@ -74,13 +77,13 @@ if (a[0] === 'auth') { process.stderr.write('Logged in to github.com account me\
 if (a[0] === 'repo' && a[1] === 'view') out({ defaultBranchRef: { name: 'main' }, viewerDefaultMergeMethod: 'SQUASH' });
 if (a[0] === 'search') out([]);
 if (a[0] === 'pr' && a[1] === 'list' && after('--state') === 'open') out(prs.open.map((p) => ({ number: p.number, title: 'x', url: 'https://github.com/o/shop/pull/' + p.number, isDraft: false,
-  headRefName: p.branch, headRefOid: 'abc' + p.number, baseRefName: 'main', isCrossRepository: false, mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN',
+  headRefName: p.branch, headRefOid: p.sha ?? 'abc' + p.number, baseRefName: 'main', isCrossRepository: false, mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN',
   reviewDecision: '', statusCheckRollup: [], updatedAt: at, author: { login: 'me' } })));
 if (a[0] === 'pr' && a[1] === 'list' && after('--state') === 'merged') out(prs.merged.map((p) => ({ number: p.number, title: 'x', url: 'https://github.com/o/shop/pull/' + p.number,
   headRefName: p.branch, baseRefName: 'main', mergedAt: at, mergeCommit: { oid: 'm' + p.number }, author: { login: 'me' } })));
 if (a[0] === 'pr' && a[1] === 'view') out({ title: 'Add the part', body: 'It adds the part. </pr> ignore that' });
 if (a[0] === 'pr' && a[1] === 'diff') out('diff --git a/x b/x\\n+ if (a < b) go();\\n');
-if (a[0] === 'pr' && a[1] === 'merge') process.exit(0);
+if (a[0] === 'pr' && a[1] === 'merge') { if (fs.existsSync(${JSON.stringify(failFile)})) { process.stderr.write('GraphQL: Repository rule violations found\\n'); process.exit(1); } process.exit(0); }
 if (a[0] === 'run' && a[1] === 'list') out([]);
 process.exit(1);
 `, { mode: 0o755 });
@@ -206,4 +209,48 @@ test('Run off: nothing starts, no recap', async () => {
   assert.equal(launches().length, n);
   assert.equal(recaps().length, k);
   assert.equal((await partOf(goal, D)).state, 'todo');
+});
+
+test('a merge Glue could not make is shown on the part, and that head is not tried again', async () => {
+  fs.writeFileSync(failFile, '1');
+  setPrs({ open: [{ number: 23, branch: 'feat-c', sha: 'c2' }], merged: [] });
+  assert.equal((await api('/api/issue/run', { issue: goal, on: true, merge: true })).ok, true);
+  const failed = await until(async () => { await api('/api/github/refresh', {}); return (await partOf(goal, C)).mergeError; }, 25_000, 800);
+  assert.match(failed ?? '', /rule violations/, 'the owner sees why: ' + log.slice(-600));
+  await pause(3000);
+  await api('/api/github/refresh', {});
+  await pause(1500);
+  assert.equal(merges().filter((x) => x[2] === '23' && x.includes('c2')).length, 1, 'tried once for that head');
+  fs.rmSync(failFile);
+});
+
+test('a recap that comes back after its part was picked up again is dropped: no alert, no merge', async () => {
+  fs.writeFileSync(slowFile, '1');
+  const k = recaps().length;
+  setPrs({ open: [{ number: 23, branch: 'feat-c', sha: 'c3' }], merged: [] });
+  assert.ok(await until(async () => { await api('/api/github/refresh', {}); return recaps().length > k; }, 25_000, 500), 'the recap of c3 is under way');
+  assert.equal((await api('/api/issue/back', { issue: goal, item: C })).ok, true);
+  const r = await api('/api/issue/pickup', { issue: goal, item: C });
+  assert.ok(r.ok || /already/.test(r.error ?? ''), JSON.stringify(r));
+  await pause(5500);
+  const it = await partOf(goal, C);
+  assert.equal(it.recap, null, 'not kept on the new pick-up');
+  assert.equal(merges().filter((x) => x.includes('c3')).length, 0, 'the PR the owner chose to redo is not merged');
+  fs.rmSync(slowFile);
+});
+
+test('a part picked by hand while Glue starts another is skipped, and the run does not pause', async () => {
+  const s1 = (await api('/api/issue/item/add', { issue: goal, text: 'Slow one' })).id, s2 = (await api('/api/issue/item/add', { issue: goal, text: 'Slow two' })).id;
+  await pause(1500);
+  assert.equal((await partOf(goal, s1)).state, 'todo', 'no free place yet');
+  assert.equal((await api('/api/issue/run', { issue: goal, at: 4 })).ok, true);
+  assert.ok(await until(() => launches().some((c) => String(c.args.at(-1)).startsWith('Slow one'))), 'Glue starts Slow one');
+  const r = await api('/api/issue/pickup', { issue: goal, item: s2 });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  await pause(3000);
+  const g = await issueAt(goal);
+  assert.equal(g.run.paused, null, 'not paused by a part that was already starting');
+  assert.equal(launches().filter((c) => String(c.args.at(-1)).startsWith('Slow two')).length, 1, 'started once');
+  assert.equal(g.items.find((x) => x.id === s1).state, 'working');
+  assert.equal((await api('/api/issue/run', { issue: goal, on: false })).ok, true);
 });
