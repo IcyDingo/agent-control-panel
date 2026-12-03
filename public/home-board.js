@@ -110,8 +110,11 @@
   const runOf = (issue) => {
     const r = issue?.run;
     if (!r?.on) return null;
-    return { ...r, words: r.paused ? `Paused: ${r.paused}` : issue.wait || `Running · ${r.at} at once` };
+    return { ...r, words: r.paused ? `Paused: ${r.paused}` : issue.wait || (r.orch === true ? orchWords(issue.orch, r.at) : `Running · ${r.at} at once`) };
   };
+  /** What a running goal's orchestrator is doing, in a few words: starting, working, or resting until a part needs it. */
+  const orchWords = (o, at) => (!o?.sessionId || o.state === 'starting' ? 'Starting its orchestrator'
+    : o.state === 'busy' ? `Orchestrator working · ${at} at once` : `Orchestrator waiting on its parts · ${at} at once`);
 
   /**
    * Where a branch (an agent) stands, the first that applies: a request waits; a follow-up asks; it failed; its PR
@@ -167,7 +170,7 @@
     let move;
     if (top) move = { rank: top.tip.rank, kind: top.tip.kind, words: top.tip.words, acts: top.tip.acts, item: top.item, s: top.s };
     else if (branches.some((b) => b.tip.rank === 4)) move = { rank: 4, kind: 'moving', words: lastShippedAt ? `moving · shipped ${agoWords(now - lastShippedAt)}` : 'moving', acts: [], item: null, s: null };
-    else if (ahead.length && run && !run.paused) move = { rank: 5, kind: 'queued', words: 'Glue starts the next part', acts: [], item: ahead[0], s: null };
+    else if (ahead.length && run && !run.paused) move = { rank: 5, kind: 'queued', words: run.orch === true ? 'The orchestrator starts the next part' : 'Glue starts the next part', acts: [], item: ahead[0], s: null };
     else if (ahead.length) move = { rank: 5, kind: 'nobody', words: 'nobody on it', acts: ['pickup'], item: ahead[0], s: null };
     else if (reached) move = { rank: 6, kind: 'reached', words: 'all parts shipped', acts: [], item: null, s: null };
     else if (empty) move = { rank: 5, kind: 'empty', words: 'no parts yet', acts: ['add'], item: null, s: null };
