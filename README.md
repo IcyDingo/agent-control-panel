@@ -584,7 +584,7 @@ Tidy parts use the current phase, and a later phase's part has no Pick up: its m
 **Run** (on a goal's page, or **Run…** in its menu) lets Glue do the picking up. It starts agents on the parts of
 the current phase, in order, and keeps up to the number you chose (1 to 4, 2 by default) busy at once. Each agent is told to end
 with a pull request and never merge it. A part whose agent waits on you, or has finished, frees its place. A part you
-pick up by hand counts as one of the places. A later phase opens only when the current one is done.
+pick up by hand counts as one of the places. A goal never has more than twice that many agents live (busy or waiting on you), so unanswered permissions don't start the whole phase. A later phase opens only when the current one is done.
 
 - When a part's agent has stopped and its PR is ready (checks pass or there are none, no conflicts, no changes
   requested), Claude (Sonnet, no tools) reads the PR's text and diff (cut to 60,000 characters) and writes a short
@@ -594,8 +594,8 @@ pick up by hand counts as one of the places. A later phase opens only when the c
 - **One alert per PR**: "Signup flow · PR #12 ready: …" (Settings › Glue › A running goal's PRs). A new push to the
   same PR gets a new recap but no new alert, unless the recap holds it.
 - **Glue merges green PRs** is off by default, per goal. On, Glue merges a ready PR itself once GitHub would. It
-  never does when the recap holds it (it looks risky, or isn't what the part asked); the part says why. Glue's own
-  merges send no alert.
+  never does when the recap holds it (it looks risky, or isn't what the part asked); the part says why. If GitHub
+  refuses, the part says why and Glue doesn't try that head again. Glue's own merges send no alert.
 - Glue never guesses. A run **pauses** with the reason when it can't start the next part: the goal has no folder
   yet ("pick up one part by hand first, to set where it runs"), a login is at its limit, or a launch failed. **Resume**
   starts it again. When nothing works and nothing can start, the goal's line says what it waits on you for: "Waiting on
