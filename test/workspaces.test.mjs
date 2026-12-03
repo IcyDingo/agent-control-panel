@@ -513,3 +513,16 @@ test('a workspace keeps the GitHub account it uses: none (gh\'s own) until picke
   assert.equal(s.githubOf('default'), null);
   assert.equal(s.setGithub('nope', 'x').ok, false);
 });
+
+test('a main agent\'s slot can be a goal\'s orchestrator: the goal it runs is kept, and shown', () => {
+  const file = tmp(), s = createStore({ file, profiles: PROFILES });
+  const { id } = s.createSpace('default', 'Signup');
+  assert.equal(s.setMain('default', id, { launchId: 'c0000001', model: 'opus', goal: 'g1a2b3c4' }).ok, true);
+  assert.equal(s.mainOf('default', id).goal, 'g1a2b3c4');
+  assert.equal(s.spacesOf('default')[0].main.goal, 'g1a2b3c4');
+  assert.equal(createStore({ file, profiles: PROFILES }).mainOf('default', id).goal, 'g1a2b3c4', 'kept across a restart');
+  s.setMain('default', id, { launchId: 'c0000002', model: 'opus' });
+  assert.equal(s.mainOf('default', id).goal, undefined, 'a watcher has none');
+  assert.equal(s.setMain('default', id, { launchId: 'c0000003', goal: 'x'.repeat(65) }).ok, true);
+  assert.equal(s.mainOf('default', id).goal, undefined, 'a goal id is short');
+});
