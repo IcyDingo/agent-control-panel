@@ -33,6 +33,23 @@ export const TOOLS = [
   { name: 'interrupt_worker', verb: 'interrupt', workers: true,
     description: 'Stop one of your workers at its next tool call, as Esc would: for one that is on the wrong track. It stays open, and you can tell it what to do instead with tell_worker.',
     inputSchema: { type: 'object', additionalProperties: false, required: ['worker'], properties: { worker: str('Its id, as list_agents gives it.') } } },
+  // A goal's orchestrator: it runs the goal its space was made for, part by part.
+  { name: 'read_goal', verb: 'goal', readOnly: true, goal: true,
+    description: 'Read the goal you run: its context, its phases (which one hands out work now), and each part with its id, state, note, the agent on it, its branch, its pull request (ready or what it waits for) and its recap; and how many parts may start now.',
+    inputSchema: { type: 'object', additionalProperties: false, properties: {} } },
+  { name: 'start_part', verb: 'part', goal: true,
+    description: 'Start an agent on one part of the goal: a Claude Code session in its own git worktree, in the goal\'s folder and space. Your task comes first in its prompt; Glue adds the part, its note and files, the goal\'s context, and that it ends with a pull request it does not merge. Only a part to do of the current phase, and only while a place is free. Returns the agent\'s id.',
+    inputSchema: { type: 'object', additionalProperties: false, required: ['part', 'task'], properties: {
+      part: str('The part\'s id, as read_goal gives it.'),
+      task: str('What you want this agent to do, written to stand on its own: the approach, what earlier parts did that it builds on, how to check it.', { maxLength: 12000 }),
+      model: str('Optional: its model, from the ones read_goal lists. Without it, the goal\'s own choice.') } } },
+  { name: 'write_recap', verb: 'recap', goal: true,
+    description: 'Write the recap of a part\'s ready pull request, at the head read_goal shows: what the owner reads before pressing Merge. Glue tells the owner once per PR. hold: true when it looks risky to merge without a person reading it, or is not what the part asked; Glue then never merges it itself.',
+    inputSchema: { type: 'object', additionalProperties: false, required: ['part', 'text', 'hold', 'why'], properties: {
+      part: str('The part\'s id.'),
+      text: str('The recap, plain words, about 8 short lines: first what the PR does in one sentence, then what to check before merging.', { maxLength: 1500 }),
+      hold: { type: 'boolean', description: 'Whether to hold a merge Glue would make itself.' },
+      why: str('With hold: why, in one sentence. Otherwise empty.', { maxLength: 300 }) } } },
 ];
 
 const NO_GLUE = 'Glue did not answer, so nothing was done. It may be restarting: try again in a moment, and if it stays this way, tell the owner.';
@@ -49,7 +66,9 @@ export function createServer({ call, write }) {
   const send = (o) => write(JSON.stringify({ jsonrpc: '2.0', ...o }));
   const text = (t, isError = false) => ({ content: [{ type: 'text', text: String(t) }], ...(isError ? { isError: true } : {}) });
   let workers = false; // whether Glue said this main agent may start workers, when it said hello
-  const offered = () => TOOLS.filter((t) => !t.workers || workers);
+  let goal = false; // whether it is a goal's orchestrator: the goal tools, and its parts' agents for workers
+  // An orchestrator: the goal tools, and tell/interrupt for its parts' agents (it starts them with start_part, never start_worker).
+  const offered = () => TOOLS.filter((t) => (goal ? t.goal || t.name !== 'start_worker' : !t.goal && (!t.workers || workers)));
   async function handle(line) {
     let m;
     try { m = JSON.parse(line); } catch { return; }
@@ -59,6 +78,7 @@ export function createServer({ call, write }) {
       // Its standing brief comes from Glue, which knows the space, the models and the limits.
       const hello = await call('hello', {}).catch(() => null);
       workers = hello?.ok === true && hello.workers === true;
+      goal = hello?.ok === true && hello.goal === true;
       return reply({ protocolVersion: typeof m.params?.protocolVersion === 'string' ? m.params.protocolVersion : '2025-06-18', capabilities: { tools: {} },
         serverInfo: { name: 'glue', version: '1' },
         instructions: hello?.ok && typeof hello.instructions === 'string' ? hello.instructions

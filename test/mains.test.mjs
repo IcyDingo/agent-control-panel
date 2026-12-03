@@ -256,3 +256,22 @@ test('an agent that waits on the owner is told of, even having said nothing; onc
   await k.tick(QUIET_MS);
   assert.equal(k.sends.length, 2);
 });
+
+test('an orchestrator is told its goal, its limits, that it writes the recaps and never merges', async () => {
+  const { goalBrief } = await import('../mains.mjs');
+  const b = goalBrief({ goal: 'Signup <b>flow</b>', at: 2, merge: false, models: ['sonnet', 'haiku'] });
+  assert.match(b, /orchestrator of the goal "Signup bflow\/b"|orchestrator of the goal "Signup flow"/);
+  assert.doesNotMatch(b, /<b>/);
+  assert.match(b, /read_goal/);
+  assert.match(b, /start_part/);
+  assert.match(b, /write_recap/);
+  assert.match(b, /2 parts? at once/);
+  assert.match(b, /current phase/);
+  assert.match(b, /never merge/i);
+  assert.match(b, /the owner merges/i);
+  assert.match(b, /sonnet, haiku/);
+  assert.match(b, /propose_parts/);
+  assert.match(b, /Do not poll/);
+  const m = goalBrief({ goal: 'Signup', at: 3, merge: true, models: ['sonnet'] });
+  assert.match(m, /Glue merges a PR itself/);
+});
