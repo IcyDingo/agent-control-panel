@@ -91,13 +91,27 @@
   }
   /** How pressing a branch is: 0 asks you, 1 broken, 2 ready to merge (or a main agent to wake), 3 stopped short or
    *  stalled, 4 working, 5 idle or gone. */
-  const RANK = { asks: 0, follow: 0, failed: 1, fails: 1, merge: 2, wake: 2, short: 3, stalled: 3, busy: 4, starting: 4, idle: 5, gone: 5 };
+  const RANK = { asks: 0, follow: 0, failed: 1, fails: 1, merge: 2, ready: 2, wake: 2, short: 3, stalled: 3, busy: 4, starting: 4, idle: 5, gone: 5 };
   /** `need`: what this need is about (a request's id, a follow-up's time, a PR's commit), so a new one of the same
    *  kind reads as new. */
   const tip = (kind, tone, ring, words, acts, need = '') => ({ kind, tone, ring, words, acts, rank: RANK[kind], need: String(need) });
   const lastAct = (s) => Math.max(s.lastEventAt ?? 0, s.lastTool?.at ?? 0, s.lastMessageAt ?? 0);
   const firstSentence = (t) => { const s = String(t ?? '').replace(/\s+/g, ' ').trim(); const m = s.match(/^.*?[.!?](?=\s|$)/); return short(m ? m[0] : s, 90); };
   const goneTip = (inGoal) => tip('gone', 'grey', false, 'agent finished', inGoal ? ['again'] : []);
+  /** A part of a running goal whose PR is ready and recapped at its head: "PR #N ready" (Recap, Merge), or what GitHub
+   *  still waits for. Null otherwise. */
+  const readyTip = (item) => {
+    const p = item?.prNow, r = item?.recap;
+    if (!p?.ready || !r || r.pr !== p.number || r.sha !== p.sha) return null;
+    if (!p.mergeNow) return tip('ready', 'grey', false, `PR #${p.number} · ${p.why}`, ['recap'], p.sha);
+    return tip('ready', r.hold ? 'amber' : 'green', false, `PR #${p.number} ready${r.hold ? ' · held' : ''}`, ['recap', 'pmerge'], p.sha);
+  };
+  /** A running goal's words: paused and why, what it waits on the owner for, or how many agents it keeps busy. */
+  const runOf = (issue) => {
+    const r = issue?.run;
+    if (!r?.on) return null;
+    return { ...r, words: r.paused ? `Paused: ${r.paused}` : issue.wait || `Running · ${r.at} at once` };
+  };
 
   /**
    * Where a branch (an agent) stands, the first that applies: a request waits; a follow-up asks; it failed; its PR
@@ -141,22 +155,25 @@
     const phase = cur ? { at: phases.findIndex((p) => p.id === cur) + 1, of: phases.length, title: phases.find((p) => p.id === cur).title } : null;
     const branches = items.filter((x) => x.state === 'working').map((item) => {
       const s = item.sessionId ? sessions.get(item.sessionId) ?? null : null;
-      const t = !item.sessionId ? tipOf(null) : !s ? goneTip(true)
+      let t = !item.sessionId ? tipOf(null) : !s ? goneTip(true)
         : tipOf(s, { reqs: reqsOf(s.sessionId) ?? [], follow: followOf(s.sessionId), failedShown, mergeable, stateOf, now, inGoal: true });
+      const rt = readyTip(item);
+      if (rt && t.rank >= rt.rank) t = rt; // a request or a failure still comes first
       return { item, s, tip: t };
     }).map((b, i) => [b, i]).sort((a, b) => a[0].tip.rank - b[0].tip.rank || a[1] - b[1]).map(([b]) => b);
     const lastShippedAt = done.reduce((m, x) => Math.max(m, x.doneAt ?? 0), 0);
     const reached = items.length > 0 && done.length === items.length, empty = items.length === 0;
-    const top = branches.find((b) => b.tip.rank <= 3);
+    const top = branches.find((b) => b.tip.rank <= 3), run = runOf(issue);
     let move;
     if (top) move = { rank: top.tip.rank, kind: top.tip.kind, words: top.tip.words, acts: top.tip.acts, item: top.item, s: top.s };
     else if (branches.some((b) => b.tip.rank === 4)) move = { rank: 4, kind: 'moving', words: lastShippedAt ? `moving · shipped ${agoWords(now - lastShippedAt)}` : 'moving', acts: [], item: null, s: null };
+    else if (ahead.length && run && !run.paused) move = { rank: 5, kind: 'queued', words: 'Glue starts the next part', acts: [], item: ahead[0], s: null };
     else if (ahead.length) move = { rank: 5, kind: 'nobody', words: 'nobody on it', acts: ['pickup'], item: ahead[0], s: null };
     else if (reached) move = { rank: 6, kind: 'reached', words: 'all parts shipped', acts: [], item: null, s: null };
     else if (empty) move = { rank: 5, kind: 'empty', words: 'no parts yet', acts: ['add'], item: null, s: null };
     else move = { rank: 5, kind: 'quiet', words: 'nothing moving', acts: [], item: null, s: null };
     const needSig = JSON.stringify(branches.filter((b) => b.tip.rank <= 2).map((b) => [b.item.id, b.tip.kind, b.tip.need]));
-    return { id: issue.id, title: issue.title, issue, total: items.length, shipped: done.length, lastShippedAt, branches, ahead, move, reached, empty, needSig, phase };
+    return { id: issue.id, title: issue.title, issue, total: items.length, shipped: done.length, lastShippedAt, branches, ahead, move, reached, empty, needSig, phase, run };
   }
 
   /** Goals by their move, most pressing first; the Issues order within each. */

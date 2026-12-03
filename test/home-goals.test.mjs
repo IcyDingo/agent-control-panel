@@ -145,3 +145,36 @@ test('goalOf: only the current phase is ahead, and the goal says which phase it 
   assert.equal(goalOf({ id: 'f', title: 'Flat', items: [it('x', 'todo')] }, ctxOf([])).phase, null);
   assert.equal(goalOf({ ...next, items: next.items.map((x) => ({ ...x, state: 'done' })) }, ctxOf([])).phase, null, 'all done');
 });
+
+test('a running goal\'s line says running, paused or what it waits for', () => {
+  const g = (run, wait = '') => goalOf({ id: 'g', title: 'G', items: [it('a', 'todo')], run, wait }, ctxOf([]));
+  assert.equal(g({ on: false, at: 2, merge: false, paused: null }).run, null);
+  assert.equal(g(undefined).run, null, 'an old goal has no run');
+  assert.equal(g({ on: true, at: 2, merge: false, paused: null }).run.words, 'Running · 2 at once');
+  assert.equal(g({ on: true, at: 2, merge: false, paused: 'pick up one part by hand first, to set where it runs' }).run.words,
+    'Paused: pick up one part by hand first, to set where it runs');
+  assert.equal(g({ on: true, at: 3, merge: true, paused: null }, 'Waiting on you: 1 PR to merge').run.words, 'Waiting on you: 1 PR to merge');
+  const m = g({ on: true, at: 2, merge: false, paused: null }).move;
+  assert.deepEqual([m.kind, m.words, m.acts], ['queued', 'Glue starts the next part', []], 'Glue starts it, not the owner');
+  assert.deepEqual(g({ on: true, at: 2, merge: false, paused: 'x' }).move.acts, ['pickup'], 'paused: the owner picks up');
+});
+
+test('a part whose PR is ready shows PR #N ready with recap and merge', () => {
+  const pr = { number: 12, sha: 's1', url: 'https://github.com/o/r/pull/12', ready: true, mergeNow: true, why: '' };
+  const recap = { pr: 12, sha: 's1', text: 'Adds it.', hold: false, why: '', told: true };
+  const part = (over = {}) => it('a', 'working', { sessionId: 'gone-0000-4000-8000-000000000000', prNow: pr, recap, ...over });
+  const branch = (p) => goalOf({ id: 'g', title: 'G', items: [p] }, ctxOf([])).branches[0];
+  let b = branch(part());
+  assert.deepEqual([b.tip.kind, b.tip.words, b.tip.acts, b.tip.tone, b.tip.need], ['ready', 'PR #12 ready', ['recap', 'pmerge'], 'green', 's1']);
+  b = branch(part({ prNow: { ...pr, mergeNow: false, why: 'waits for a review or a required check' } }));
+  assert.deepEqual([b.tip.words, b.tip.acts], ['PR #12 · waits for a review or a required check', ['recap']]);
+  b = branch(part({ recap: { ...recap, hold: true, why: 'Risky.' } }));
+  assert.deepEqual([b.tip.words, b.tip.tone], ['PR #12 ready · held', 'amber']);
+  assert.equal(branch(part({ recap: { ...recap, sha: 'old' } })).tip.kind, 'gone', 'a recap of an older head is no recap');
+  assert.equal(branch(part({ prNow: { ...pr, ready: false } })).tip.kind, 'gone');
+  const asking = ag('q1', { state: 'waiting' });
+  const g = goalOf({ id: 'g', title: 'G', items: [part({ sessionId: asking.sessionId })] }, ctxOf([asking], { reqsOf: () => [bash] }));
+  assert.equal(g.branches[0].tip.kind, 'asks', 'a request still comes first');
+  const top = goalOf({ id: 'g', title: 'G', items: [part()] }, ctxOf([])).move;
+  assert.deepEqual([top.kind, top.acts], ['ready', ['recap', 'pmerge']], 'the goal\'s move on its line');
+});
