@@ -371,3 +371,37 @@ test('a goal grows by hand past 50 parts, as before phases', () => {
   for (let k = 0; k < 55; k++) assert.equal(s.addItem('w', id, `part ${k}`).ok, true, `part ${k}`);
   assert.equal(s.list('w')[0].items.length, 55);
 });
+
+test('a goal carries its run: off by default, at clamped, paused cleared by Run again, kept across a restart', () => {
+  const { file, s } = mk();
+  const { id } = s.create('w', 'Run me');
+  assert.deepEqual(s.list('w')[0].run, { on: false, at: 2, merge: false, paused: null });
+  assert.equal(s.setRun('w', id, { on: true, at: 9 }).ok, true);
+  assert.deepEqual(s.list('w')[0].run, { on: true, at: 4, merge: false, paused: null });
+  s.setRun('w', id, { at: 0, merge: true });
+  assert.deepEqual(s.list('w')[0].run, { on: true, at: 1, merge: true, paused: null });
+  s.pauseRun('w', id, 'no folder yet');
+  assert.equal(s.list('w')[0].run.paused, 'no folder yet');
+  s.setRun('w', id, { on: true });
+  assert.equal(s.list('w')[0].run.paused, null, 'Run again resumes');
+  assert.deepEqual(createIssues({ file }).list('w')[0].run, { on: true, at: 1, merge: true, paused: null });
+  s.endRun('w', id);
+  assert.deepEqual(s.list('w')[0].run, { on: false, at: 1, merge: true, paused: null });
+  assert.equal(s.setRun('w', 'nope', { on: true }).ok, false);
+});
+
+test('a part keeps its recap per PR head, and whether it was told', () => {
+  const { file, s } = mk();
+  const { id } = s.create('w', 'Recaps');
+  const it = s.addItem('w', id, 'A part').id;
+  assert.equal(s.list('w')[0].items[0].recap, null);
+  s.setRecap('w', id, it, { pr: 12, sha: 'abc', text: 'Adds the form.', hold: false, why: '' });
+  const r = s.list('w')[0].items[0].recap;
+  assert.deepEqual({ ...r, at: 0 }, { pr: 12, sha: 'abc', text: 'Adds the form.', hold: false, why: '', at: 0, told: false });
+  s.markTold('w', id, it);
+  assert.equal(createIssues({ file }).list('w')[0].items[0].recap.told, true);
+  s.setRecap('w', id, it, { pr: 12, sha: 'def', text: 'Now with tests.', hold: true, why: 'No tests for the error path.' });
+  assert.equal(s.list('w')[0].items[0].recap.told, true, 'told is per PR: a new head of the same PR keeps it');
+  s.setRecap('w', id, it, { pr: 13, sha: 'x', text: 'Again.', hold: false, why: '' });
+  assert.equal(s.list('w')[0].items[0].recap.told, false, 'another PR is told again');
+});
