@@ -364,3 +364,10 @@ test('createMany keeps a folder', () => {
   assert.equal(s.list('w')[0].folder, '/code/shop');
   assert.equal(s.createMany('w', [{ title: 'G', items: [], folder: 'code/shop' }]).ok, false);
 });
+
+test('a goal grows by hand past 50 parts, as before phases', () => {
+  const { s } = mk();
+  const { id } = s.create('w', 'Big');
+  for (let k = 0; k < 55; k++) assert.equal(s.addItem('w', id, `part ${k}`).ok, true, `part ${k}`);
+  assert.equal(s.list('w')[0].items.length, 55);
+});

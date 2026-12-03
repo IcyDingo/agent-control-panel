@@ -299,14 +299,17 @@ export const sortPrompt = (text) => `<pasted>\n${yours(clip(String(text ?? '').t
 const lines = (v, n) => clip(yours(v).replace(/\r\n?/g, '\n').split('\n').map((l) => l.replace(/\s+/g, ' ').trim()).filter(Boolean).join('\n'), n);
 const partValue = (x) => { const text = flat(x?.text, 300); return text ? { text, note: lines(x?.note, 1000) } : null; };
 /** The sorted goal, cleaned to what a goal and a part hold; null when it has no title. With phases, each part has the
- *  index of its phase (the first when its number is not one of them); without, no part has one. */
+ *  index of its phase (the first when its number is not one of them); without, no part has one. A phase without a
+ *  title is dropped, and its parts join the phase before it, so later parts keep theirs. */
 const sortValue = (v) => {
   const title = flat(v?.title, 120);
   if (!title) return null;
-  const phases = (Array.isArray(v.phases) ? v.phases : []).map((t) => flat(t, 80)).filter(Boolean).slice(0, 12);
+  const raw = (Array.isArray(v.phases) ? v.phases : []).map((t) => flat(t, 80));
+  const phases = raw.filter(Boolean).slice(0, 12);
+  const at = raw.map((_, k) => Math.min(phases.length - 1, Math.max(0, raw.slice(0, k + 1).filter(Boolean).length - 1))); // raw index → kept index
   const items = (Array.isArray(v.items) ? v.items : []).map((x) => {
     const p = partValue(x);
-    return p && phases.length ? { ...p, phase: Number.isInteger(x.phase) && x.phase >= 0 && x.phase < phases.length ? x.phase : 0 } : p;
+    return p && phases.length ? { ...p, phase: Number.isInteger(x.phase) && x.phase >= 0 && x.phase < raw.length ? at[x.phase] : 0 } : p;
   }).filter(Boolean).slice(0, 50);
   return { title, notes: lines(v.notes, 4000), ...(phases.length ? { phases } : {}), items };
 };

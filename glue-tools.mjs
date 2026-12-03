@@ -4,8 +4,9 @@
 // owner creates it on Home. Each call goes to Glue's own server on this computer with the login's key and the folder
 // the session runs in; Glue decides from those which workspace it is about, never from what the call says.
 //
-// Newline-delimited JSON-RPC 2.0, Node standard library only. GLUE_PORT and GLUE_TOOLS_KEY come from the registration.
+// Newline-delimited JSON-RPC 2.0, Node standard library only. GLUE_TOOLS_FILE (port and key) comes from the registration.
 
+import fs from 'node:fs';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
@@ -75,9 +76,13 @@ export function createServer({ call, write, cwd }) {
   return { handle };
 }
 
-/** A call to Glue's own server on this computer, with the login's toolbox key. Null when it can't be reached. */
-export function toolsCall({ port, key, fetch: f = fetch, timeout = 30_000 }) {
+/** A call to Glue's own server on this computer, with the login's toolbox key. Null when it can't be reached. With
+ *  `file` (the login's toolbox file), the port and key are read from it at every call, so a new key or port Glue
+ *  wrote reaches a session that is already running. */
+export function toolsCall({ port: p0, key: k0, file = null, fetch: f = fetch, timeout = 30_000 }) {
   return async (verb, args) => {
+    let port = p0, key = k0;
+    if (file) { try { ({ port, key } = JSON.parse(fs.readFileSync(file, 'utf8'))); } catch { return null; } }
     try {
       const res = await f(`http://127.0.0.1:${port}/tools/${verb}`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-glue-tools-key': key },
         body: JSON.stringify(args ?? {}), signal: AbortSignal.timeout(timeout) });
@@ -89,8 +94,9 @@ export function toolsCall({ port, key, fetch: f = fetch, timeout = 30_000 }) {
 
 // Run as the server when started as a program (not when a test imports it).
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
-  const port = Number(process.env.GLUE_PORT), key = process.env.GLUE_TOOLS_KEY ?? '';
-  const server = createServer({ call: toolsCall({ port, key }), write: (line) => process.stdout.write(line + '\n'), cwd: process.cwd() });
+  // GLUE_TOOLS_FILE since registrations stopped carrying the key; GLUE_PORT and GLUE_TOOLS_KEY for one made before.
+  const file = process.env.GLUE_TOOLS_FILE || null, port = Number(process.env.GLUE_PORT), key = process.env.GLUE_TOOLS_KEY ?? '';
+  const server = createServer({ call: toolsCall({ port, key, file }), write: (line) => process.stdout.write(line + '\n'), cwd: process.cwd() });
   let last = Promise.resolve();
   readline.createInterface({ input: process.stdin }).on('line', (line) => { last = last.then(() => server.handle(line)).catch(() => {}); })
     .on('close', () => { last.finally(() => process.exit(0)); });

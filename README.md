@@ -574,7 +574,8 @@ Tidy parts use the current phase, and a later phase's part has no Pick up: its m
 
 - **Add phases** (a goal's menu) makes the first phase, with every part in it; **Add a phase** adds the next. A
   phase's menu renames it, or removes it once it has no parts. Removing the last phase makes the goal flat again.
-- A part's menu moves it to another phase. A new part goes into the current phase.
+- A part's menu moves it to another phase, and so does dragging it onto a part or the head of another phase. A new
+  part goes into the current phase.
 - **Paste a goal** reads `Phase 1: Design` (or `Stage`/`Step`, or `## Phase 1: Design`) on a line of its own as a
   phase, and Claude's sort keeps the phases a plan has.
 
@@ -585,14 +586,17 @@ started, one in Terminal, the desktop app) can use it. Plan with an agent, then 
 
 - `propose_goal` (a goal with its context, and phases with parts or plain parts), `propose_parts` (parts for a goal,
   optionally a phase), `list_goals` and `read_goal` (read only).
-- **Agents never create goals.** A proposal shows on Home as "agent proposes a goal: …" with **Review** (it opens in
-  the paste box, to check and create) and **Dismiss**. Proposed parts wait on their goal's page with **Add** and
-  **Dismiss**. Proposals are kept 7 days, at most 20 per workspace.
+- **Agents never create goals.** A proposal shows on Home as "<session> proposes a goal: …" (the session Glue saw
+  call it, else its folder) with **Review** (it opens in the paste box, to check and create) and **Dismiss**. Proposed
+  parts wait on their goal's page with **Add** and **Dismiss**. Proposals are kept 7 days, at most 20 per workspace,
+  and go with their workspace when it is deleted. `read_goal` and `list_goals` say which session is on a part.
 - A session only reaches the workspaces that use its login, and a proposal lands in the workspace of the repository
-  the session runs in (else the login's home workspace). Each login has its own key; Glue keeps only its hash.
+  the session runs in (else the login's home workspace). Each login has its own key, in a file only you can read
+  in Glue's folder (`toolbox/<login>.json`, with the port); Glue checks calls by its hash. The key is never on a
+  command line or in Claude's `.claude.json`, and a new key or port reaches running sessions at their next call.
 - Glue installs it without a click (`claude mcp add-json --scope user glue-tools`, plus the allow rule
-  `mcp__glue-tools` in that login's settings) and repairs it when Glue's port or folder changes. A session started
-  before that sees it from its next start.
+  `mcp__glue-tools` in that login's settings) and registers it again when node or Glue's folder moves; if that fails,
+  the working registration is put back. A session started before the first install sees it from its next start.
 
 ## Wire the hooks (once)
 

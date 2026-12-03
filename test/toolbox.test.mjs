@@ -36,21 +36,37 @@ test('proposed parts for a goal: checked the same way', () => {
   assert.equal(partsFromTool('a').ok, false);
 });
 
-test('the registration carries the port, the login and the key; it is current only while all of them match', async () => {
-  const { toolboxEntry, toolboxCurrent, keyHash } = await import('../toolbox.mjs');
-  const want = { node: '/usr/local/bin/node', script: '/app/glue-tools.mjs', port: 4747 };
-  const e = toolboxEntry({ ...want, login: 'default', key: 'k1', electron: false });
-  assert.deepEqual(e, { type: 'stdio', command: '/usr/local/bin/node', args: ['/app/glue-tools.mjs'], env: { GLUE_PORT: '4747', GLUE_LOGIN: 'default', GLUE_TOOLS_KEY: 'k1' } });
-  assert.equal(toolboxEntry({ ...want, login: 'default', key: 'k1', electron: true }).env.ELECTRON_RUN_AS_NODE, '1', 'the desktop app runs it in its own Node');
+test('the registration names the login\'s key file, never the key or the port; it is current while node, script and file match', async () => {
+  const { toolboxEntry, toolboxCurrent } = await import('../toolbox.mjs');
+  const want = { node: '/usr/local/bin/node', script: '/app/glue-tools.mjs', file: '/data/toolbox/default.json' };
+  const e = toolboxEntry({ ...want, login: 'default', electron: false });
+  assert.deepEqual(e, { type: 'stdio', command: '/usr/local/bin/node', args: ['/app/glue-tools.mjs'], env: { GLUE_TOOLS_FILE: '/data/toolbox/default.json', GLUE_LOGIN: 'default' } });
+  assert.equal(toolboxEntry({ ...want, login: 'default', electron: true }).env.ELECTRON_RUN_AS_NODE, '1', 'the desktop app runs it in its own Node');
   const cfg = (entry) => ({ projects: {}, mcpServers: { 'glue-tools': entry } });
-  assert.equal(toolboxCurrent(cfg(e), want, keyHash('k1')), true);
-  assert.equal(toolboxCurrent(cfg(e), { ...want, node: '/opt/homebrew/bin/node' }, keyHash('k1')), false, 'another node');
-  assert.equal(toolboxCurrent(cfg(e), { ...want, script: '/Applications/Glue.app/glue-tools.mjs' }, keyHash('k1')), false, 'the app moved');
-  assert.equal(toolboxCurrent(cfg(e), { ...want, port: 4800 }, keyHash('k1')), false, 'another port');
-  assert.equal(toolboxCurrent(cfg(e), want, keyHash('k2')), false, 'a key Glue no longer knows');
-  assert.equal(toolboxCurrent(cfg(e), want, undefined), false, 'no key kept');
-  assert.equal(toolboxCurrent({}, want, keyHash('k1')), false, 'not registered');
-  assert.equal(toolboxCurrent(null, want, keyHash('k1')), false);
+  assert.equal(toolboxCurrent(cfg(e), want), true);
+  assert.equal(toolboxCurrent(cfg(e), { ...want, node: '/opt/homebrew/bin/node' }), false, 'another node');
+  assert.equal(toolboxCurrent(cfg(e), { ...want, script: '/Applications/Glue.app/glue-tools.mjs' }), false, 'the app moved');
+  assert.equal(toolboxCurrent(cfg(e), { ...want, file: '/other/default.json' }), false, 'another data folder');
+  const old = { type: 'stdio', command: want.node, args: [want.script], env: { GLUE_PORT: '4747', GLUE_LOGIN: 'default', GLUE_TOOLS_KEY: 'k1' } };
+  assert.equal(toolboxCurrent(cfg(old), want), false, 'a registration that carried its key (#133) is replaced');
+  assert.equal(toolboxCurrent({}, want), false, 'not registered');
+  assert.equal(toolboxCurrent(null, want), false);
+});
+
+test('registering again keeps the working registration when the new one cannot be added', async () => {
+  const { registerToolbox } = await import('../toolbox.mjs');
+  const calls = [];
+  const runner = (fail) => async (args) => { calls.push(`mcp ${args[1]}${args[1] === 'add-json' ? ` ${args[5]}` : ''}`); return fail(args) ? { ok: false, error: 'nope' } : { ok: true, error: '' }; };
+  const entry = { type: 'stdio', command: 'new' }, old = { type: 'stdio', command: 'old' };
+  const r = await registerToolbox({ run: runner((a) => a[1] === 'add-json' && a[5].includes('"new"')), entry, old });
+  assert.equal(r.ok, false);
+  assert.deepEqual(calls, ['mcp remove', `mcp add-json ${JSON.stringify(entry)}`, `mcp add-json ${JSON.stringify(old)}`], 'the old one is put back');
+  calls.length = 0;
+  assert.equal((await registerToolbox({ run: runner(() => false), entry, old })).ok, true);
+  assert.deepEqual(calls, ['mcp remove', `mcp add-json ${JSON.stringify(entry)}`]);
+  calls.length = 0;
+  assert.equal((await registerToolbox({ run: runner(() => true), entry, old: null })).ok, false, 'nothing to put back');
+  assert.equal(calls.length, 2);
 });
 
 test('the allow rule is added once, keeping what was there', async () => {

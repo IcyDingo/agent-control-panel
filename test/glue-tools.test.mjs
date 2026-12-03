@@ -3,6 +3,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { TOOLS, createServer, toolsCall } from '../glue-tools.mjs';
@@ -52,6 +55,27 @@ test('Glue not running is an error the agent can read, not a crash', async () =>
   assert.match(r.result.content[0].text, /nothing was proposed/);
   const c = toolsCall({ port: 1, key: 'k', timeout: 500 });
   assert.equal(await c('list_goals', {}), null);
+});
+
+test('the program reads the port and key from its file at every call: a new key or port reaches a running session', async () => {
+  const seen = [];
+  const mkSrv = async () => { const srv = http.createServer((req, res) => { let body = ''; req.on('data', (d) => { body += d; });
+    req.on('end', () => { seen.push({ port: srv.address().port, key: req.headers['x-glue-tools-key'] }); res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ ok: true, text: 'ok' })); }); });
+    await new Promise((r) => srv.listen(0, '127.0.0.1', r)); return srv; };
+  const a = await mkSrv(), b = await mkSrv(), aPort = a.address().port, bPort = b.address().port;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'glue-tools-file-')), file = path.join(dir, 'default.json');
+  fs.writeFileSync(file, JSON.stringify({ port: a.address().port, key: 'key-one' }));
+  const child = spawn(process.execPath, [fileURLToPath(new URL('../glue-tools.mjs', import.meta.url))], { cwd: dir, env: { ...process.env, GLUE_TOOLS_FILE: file, GLUE_PORT: '', GLUE_TOOLS_KEY: '' } });
+  let out = '';
+  child.stdout.on('data', (d) => { out += d; });
+  const ask = async (id) => { const before = out.split('\n').length; child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'list_goals', arguments: {} } }) + '\n');
+    for (let k = 0; k < 50 && out.split('\n').length === before; k++) await new Promise((r) => setTimeout(r, 100)); };
+  await ask(1);
+  fs.writeFileSync(file, JSON.stringify({ port: b.address().port, key: 'key-two' }));
+  await ask(2);
+  child.stdin.end(); a.close(); b.close();
+  assert.deepEqual(seen.map((x) => x.key), ['key-one', 'key-two']);
+  assert.deepEqual(seen.map((x) => x.port), [aPort, bPort], 'the second call went to the new port');
 });
 
 test('the program posts to Glue with its key and the folder it was started in', async () => {

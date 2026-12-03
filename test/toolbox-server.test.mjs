@@ -95,7 +95,8 @@ async function page(ws) {
   return { call, latest, close: () => c.abort() };
 }
 /** A toolbox call, as glue-tools.mjs makes it. */
-const tool = (verb, args, { key = entry()?.env?.GLUE_TOOLS_KEY, origin } = {}) => fetch(`${BASE}/tools/${verb}`, { method: 'POST',
+const toolFile = () => { try { return JSON.parse(fs.readFileSync(entry()?.env?.GLUE_TOOLS_FILE, 'utf8')); } catch { return null; } };
+const tool = (verb, args, { key = toolFile()?.key, origin } = {}) => fetch(`${BASE}/tools/${verb}`, { method: 'POST',
   headers: { 'content-type': 'application/json', ...(key ? { 'x-glue-tools-key': key } : {}), ...(origin ? { origin } : {}) }, body: JSON.stringify(args) })
   .then(async (x) => ({ status: x.status, ...(await x.json().catch(() => ({}))) }));
 async function until(fn, ms = 8000) { for (const end = Date.now() + ms; Date.now() < end; await pause(120)) { const v = await fn(); if (v) return v; } return null; }
@@ -110,11 +111,18 @@ test('a connected login gets the toolbox and the allow rule at start, once; a lo
   const e = entry();
   assert.equal(e.type, 'stdio');
   assert.equal(e.args[0], fileURLToPath(new URL('../glue-tools.mjs', import.meta.url)));
-  assert.deepEqual([e.env.GLUE_PORT, e.env.GLUE_LOGIN], [String(PORT), 'default']);
-  assert.match(e.env.GLUE_TOOLS_KEY, /^[0-9a-f]{64}$/);
+  assert.equal(e.env.GLUE_LOGIN, 'default');
+  assert.equal(e.env.GLUE_TOOLS_KEY, undefined, 'the key is not in the registration');
+  assert.equal(e.env.GLUE_PORT, undefined);
+  assert.ok(e.env.GLUE_TOOLS_FILE.startsWith(path.join(home, 'panel') + path.sep), 'a file in Glue\'s folder');
+  const f = toolFile();
+  assert.equal(f.port, PORT);
+  assert.match(f.key, /^[0-9a-f]{64}$/);
+  assert.equal((fs.statSync(e.env.GLUE_TOOLS_FILE).mode & 0o777).toString(8), '600');
+  assert.ok(!logged().some((c) => c.args.join(' ').includes(f.key)), 'the key never on claude\'s command line');
   const kept = JSON.parse(fs.readFileSync(path.join(home, 'panel', 'toolbox.json'), 'utf8'));
-  assert.equal(kept.keys.default, crypto.createHash('sha256').update(e.env.GLUE_TOOLS_KEY).digest('hex'), 'only the hash is kept');
-  assert.ok(!JSON.stringify(kept).includes(e.env.GLUE_TOOLS_KEY));
+  assert.equal(kept.keys.default, crypto.createHash('sha256').update(f.key).digest('hex'), 'Glue checks calls by its hash');
+  assert.ok(!JSON.stringify(kept).includes(f.key));
   assert.equal((fs.statSync(path.join(home, 'panel', 'toolbox.json')).mode & 0o777).toString(8), '600');
   const settings = JSON.parse(fs.readFileSync(path.join(home, '.claude', 'settings.json'), 'utf8'));
   assert.deepEqual(settings.permissions.allow, ['Bash(npm test)', 'mcp__glue-tools']);
@@ -189,4 +197,19 @@ test('read_goal and propose_parts: parts land on their goal as a draft, and Add 
   const other = (D.latest().drafts ?? []).find((x) => x.goal?.title === 'From books');
   assert.equal((await D.call('/api/issue/draft/dismiss', { id: other.id })).ok, true);
   assert.equal((await C.call('/api/issue/draft/dismiss', { id: other.id })).ok, false, 'another workspace\'s');
+});
+
+test('a proposal names the session it came from, when Glue knows it', async () => {
+  const SID = 'abababab-1111-4111-8111-111111111111';
+  const hook = (e) => fetch(BASE + '/hook/event', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(e) });
+  assert.equal((await hook({ session_id: SID, transcript_path: path.join(home, '.claude', 'projects', 'p', `${SID}.jsonl`), cwd: shop,
+    hook_event_name: 'PreToolUse', tool_name: 'mcp__glue-tools__propose_goal', tool_input: {}, permission_mode: 'default' })).status, 200);
+  assert.ok(await until(() => D.latest()?.sessions?.some((s) => s.sessionId === SID)), 'Glue sees the session');
+  assert.equal((await tool('propose_goal', { cwd: shop, title: 'Named', parts: [{ text: 'x' }] })).ok, true);
+  const d = await until(() => (D.latest()?.drafts ?? []).find((x) => x.goal?.title === 'Named'));
+  assert.equal(d.from.session, SID);
+  assert.equal(d.from.name, 'shop', 'its name as Glue shows it');
+  assert.equal((await tool('propose_goal', { cwd: scratch, title: 'Unnamed', parts: [{ text: 'x' }] })).ok, true);
+  const u = await until(() => (D.latest()?.drafts ?? []).find((x) => x.goal?.title === 'Unnamed'));
+  assert.equal(u.from.session, null, 'no session of that login in that folder');
 });

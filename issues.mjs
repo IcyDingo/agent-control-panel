@@ -218,7 +218,6 @@ export function createIssues({ file, now = Date.now } = {}) {
       if (n.length > NOTE_MAX) return no(`A note is at most ${NOTE_MAX.toLocaleString('en')} characters.`);
       if (phase != null && !i.phases.some((p) => p.id === phase)) return NOPHASE;
       const at = !i.phases.length ? null : phase ?? phaseNow(i) ?? i.phases.at(-1).id;
-      if (i.items.length >= 50) return no('A goal has at most 50 parts.');
       const it = newItem(i.items, t.t, n, [], at);
       i.items.push(it);
       save();
