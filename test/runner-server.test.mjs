@@ -215,7 +215,8 @@ test('a merge Glue could not make is shown on the part, and that head is not tri
   fs.writeFileSync(failFile, '1');
   setPrs({ open: [{ number: 23, branch: 'feat-c', sha: 'c2' }], merged: [] });
   assert.equal((await api('/api/issue/run', { issue: goal, on: true, merge: true })).ok, true);
-  const failed = await until(async () => { await api('/api/github/refresh', {}); return (await partOf(goal, C)).mergeError; }, 25_000, 800);
+  // The error of the new head's merge (the old head may be tried first, before the poller sees the push).
+  const failed = await until(async () => { await api('/api/github/refresh', {}); const x = await partOf(goal, C); return x.prNow?.sha === 'c2' && merges().some((m) => m.includes('c2')) && x.mergeError; }, 25_000, 800);
   assert.match(failed ?? '', /rule violations/, 'the owner sees why: ' + log.slice(-600));
   await pause(3000);
   await api('/api/github/refresh', {});
