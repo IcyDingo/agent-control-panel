@@ -18,14 +18,14 @@ test('defaults for missing, null, corrupt', () => {
   assert.equal(sanitizeGlue({ followUps: false }).followUps, false);
   assert.equal(g.followUps, true);
   assert.equal(g.theme, 'light');
-  assert.deepEqual(g.notify, { requests: true, ci: false, watcher: true });
+  assert.deepEqual(g.notify, { requests: true, ci: false, watcher: true, ready: true });
   assert.equal(g.titleCount, true);
   assert.equal(g.overseerModel, 'opus');
   assert.equal(g.bogus, undefined);
 });
 
 test('the defaults match the page and the server', () => {
-  assert.deepEqual(GLUE_DEFAULTS, { theme: 'dark', folded: ['finished'], notify: { requests: true, ci: true, watcher: true },
+  assert.deepEqual(GLUE_DEFAULTS, { theme: 'dark', folded: ['finished'], notify: { requests: true, ci: true, watcher: true, ready: true },
     titleCount: true, agentDefaults: { model: '', effort: '', mode: 'default', worktree: false, agent: 'claude', opencodeModel: '' },
     overseerModel: 'opus', followUps: true, fallbackModel: '',
     mainAgents: { model: 'opus', workers: false, workerModels: ['sonnet', 'haiku'], maxAlive: 4, maxTotal: 12 }, seeded: false });
@@ -93,7 +93,7 @@ test('merge accepts a valid patch and refuses a bad one', () => {
   const armed = mergeGlue(GLUE_DEFAULTS, { armed: false });
   assert.equal(armed.ok, false);
   assert.match(armed.error, /armed/);
-  assert.deepEqual(mergeGlue(GLUE_DEFAULTS, { notify: { ci: false } }).glue.notify, { requests: true, ci: false, watcher: true });
+  assert.deepEqual(mergeGlue(GLUE_DEFAULTS, { notify: { ci: false } }).glue.notify, { requests: true, ci: false, watcher: true, ready: true });
   const nb = mergeGlue(GLUE_DEFAULTS, { notify: { ci: 'no' } });
   assert.equal(nb.ok, false);
   assert.match(nb.error, /notify/);

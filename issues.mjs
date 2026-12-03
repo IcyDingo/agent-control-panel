@@ -33,13 +33,25 @@ function choicesIn(c) {
   for (const k of CHOICES) if (typeof c[k] === 'string' && c[k].length <= 80) out[k] = c[k];
   return Object.keys(out).length ? out : null;
 }
+/** A goal's run (running a goal: Glue starts its parts): off unless turned on, 1–4 agents at once, merging off. */
+const RUN_OFF = { on: false, at: 2, merge: false, paused: null };
+const atIn = (v) => Math.min(4, Math.max(1, Number.isInteger(v) ? v : 2));
+function runIn(r) {
+  if (!r || typeof r !== 'object') return { ...RUN_OFF };
+  return { on: r.on === true, at: atIn(r.at), merge: r.merge === true, paused: r.on === true ? str(r.paused, 300) ?? null : null };
+}
+/** A part's recap: Claude's read of its PR at one head, and whether the owner was told of that PR. */
+function recapIn(r) {
+  if (!r || typeof r !== 'object' || !Number.isInteger(r.pr) || !str(r.sha, 64) || !str(r.text, 2000)) return null;
+  return { pr: r.pr, sha: r.sha, text: r.text, hold: r.hold === true, why: str(r.why, 400) ?? '', at: Number.isFinite(r.at) ? r.at : 0, told: r.told === true };
+}
 function itemIn(x) {
   if (!x || typeof x !== 'object' || !ID.test(x.id ?? '') || !str(x.text, TEXT_MAX)) return null;
   const state = ['todo', 'working', 'done'].includes(x.state) ? x.state : 'todo';
   return { id: x.id, text: x.text, state, sessionId: str(x.sessionId, 64), launchId: str(x.launchId, 64),
            branches: Array.isArray(x.branches) ? [...new Set(x.branches.filter((b) => str(b, 250)))] : [],
            doneBy: state === 'done' && ['merge', 'tick'].includes(x.doneBy) ? x.doneBy : null,
-           pr: state === 'done' && Number.isInteger(x.pr) ? x.pr : null, doneAt: state === 'done' && Number.isFinite(x.doneAt) ? x.doneAt : 0, at: Number.isFinite(x.at) ? x.at : 0, startedAt: Number.isFinite(x.startedAt) ? x.startedAt : 0, note: str(x.note, NOTE_MAX) ?? '', files: filesIn(x.files), phase: ID.test(x.phase ?? '') ? x.phase : null };
+           pr: state === 'done' && Number.isInteger(x.pr) ? x.pr : null, doneAt: state === 'done' && Number.isFinite(x.doneAt) ? x.doneAt : 0, at: Number.isFinite(x.at) ? x.at : 0, startedAt: Number.isFinite(x.startedAt) ? x.startedAt : 0, note: str(x.note, NOTE_MAX) ?? '', files: filesIn(x.files), phase: ID.test(x.phase ?? '') ? x.phase : null, recap: recapIn(x.recap) };
 }
 function issueIn(x) {
   if (!x || typeof x !== 'object' || !ID.test(x.id ?? '') || !str(x.title, TITLE_MAX)) return null;
@@ -50,7 +62,7 @@ function issueIn(x) {
   for (const it of items) it.phase = !phases.length ? null : phases.some((p) => p.id === it.phase) ? it.phase : phases[0].id;
   return { id: x.id, title: x.title, phases, space: str(x.space, 64), owns: x.owns === true && Boolean(str(x.space, 64)),
            folder: typeof x.folder === 'string' && path.isAbsolute(x.folder) ? x.folder : null, choices: choicesIn(x.choices),
-           notes: str(x.notes, NOTES_MAX) ?? '', files: filesIn(x.files), items: items.filter((it, i) => items.findIndex((y) => y.id === it.id) === i) };
+           notes: str(x.notes, NOTES_MAX) ?? '', files: filesIn(x.files), items: items.filter((it, i) => items.findIndex((y) => y.id === it.id) === i), run: runIn(x.run) };
 }
 const copy = (v) => JSON.parse(JSON.stringify(v));
 /** The phase that hands out work: the first with an item not done (one with no items never holds a goal up). Null when
@@ -93,7 +105,7 @@ export function createIssues({ file, now = Date.now } = {}) {
     const note = typeof v === 'string' ? '' : notesOf(v?.note);
     return note.length > NOTE_MAX ? no(`A note is at most ${NOTE_MAX.toLocaleString('en')} characters.`) : { ok: true, t: p.t, note };
   };
-  const newItem = (items, text, note = '', files = [], phase = null) => ({ id: fresh(items), text, state: 'todo', sessionId: null, launchId: null, branches: [], doneBy: null, pr: null, doneAt: 0, at: now(), note, files, phase });
+  const newItem = (items, text, note = '', files = [], phase = null) => ({ id: fresh(items), text, state: 'todo', sessionId: null, launchId: null, branches: [], doneBy: null, pr: null, doneAt: 0, at: now(), note, files, phase, recap: null });
   const phaseTitleOf = (v) => { const t = line(v); return !t ? no('A phase needs a title.') : t.length > PHASE_MAX ? no(`A phase title is at most ${PHASE_MAX} characters.`) : { ok: true, t }; };
   const NOPHASE = no('That phase is gone.');
   const NOISSUE = no('That goal is gone.'), NOITEM = no('That part is gone.');
@@ -105,7 +117,7 @@ export function createIssues({ file, now = Date.now } = {}) {
       const t = titleOf(title);
       if (!t.ok) return t;
       const list = issuesOf(ws), id = fresh(list);
-      list.push({ id, title: t.t, phases: [], space: null, owns: false, folder: null, choices: null, notes: '', files: [], items: [] });
+      list.push({ id, title: t.t, phases: [], space: null, owns: false, folder: null, choices: null, notes: '', files: [], items: [], run: { ...RUN_OFF } });
       save();
       return { ok: true, id };
     },
@@ -143,7 +155,7 @@ export function createIssues({ file, now = Date.now } = {}) {
         const id = fresh(list), items = [], phases = [];
         for (const t of g.phases) phases.push({ id: fresh(phases), title: t });
         for (const p of g.parts) items.push(newItem(items, p.t, p.note, [], p.phase == null ? null : phases[p.phase].id));
-        list.push({ id, title: g.title, phases, space: null, owns: false, folder: g.folder, choices: null, notes: g.notes, files: [], items });
+        list.push({ id, title: g.title, phases, space: null, owns: false, folder: g.folder, choices: null, notes: g.notes, files: [], items, run: { ...RUN_OFF } });
         ids.push(id);
       }
       save();
@@ -331,12 +343,61 @@ export function createIssues({ file, now = Date.now } = {}) {
       save();
       return OK;
     },
+    /** Run the goal or not, and how: `on`, `at` (1–4 at once), `merge` (Glue merges green PRs). Turning it on resumes
+     *  a paused run. */
+    setRun(ws, issue, { on, at, merge } = {}) {
+      const i = find(ws, issue);
+      if (!i) return NOISSUE;
+      const r = i.run ?? { ...RUN_OFF };
+      if (on !== undefined) { r.on = on === true; r.paused = null; }
+      if (at !== undefined) r.at = atIn(Number(at));
+      if (merge !== undefined) r.merge = merge === true;
+      i.run = r;
+      save();
+      return OK;
+    },
+    /** A run that can't start its next part waits, with why, until it is turned on again. */
+    pauseRun(ws, issue, why) {
+      const i = find(ws, issue);
+      if (!i) return NOISSUE;
+      if (!i.run?.on) return OK;
+      i.run.paused = String(why ?? '').slice(0, 300) || 'paused';
+      save();
+      return OK;
+    },
+    /** Every part done: the run is over. */
+    endRun(ws, issue) {
+      const i = find(ws, issue);
+      if (!i) return NOISSUE;
+      i.run = { ...(i.run ?? RUN_OFF), on: false, paused: null };
+      save();
+      return OK;
+    },
+    /** Claude's recap of a part's PR at a head. Told stays while it is the same PR. */
+    setRecap(ws, issue, item, r) {
+      const { i, it } = findItem(ws, issue, item);
+      if (!i) return NOISSUE;
+      if (!it) return NOITEM;
+      const v = recapIn({ ...r, at: now(), told: it.recap?.pr === r?.pr && it.recap?.told === true });
+      if (!v) return no('That recap is not one a part keeps.');
+      it.recap = v;
+      save();
+      return OK;
+    },
+    /** The owner was told its PR is ready. */
+    markTold(ws, issue, item) {
+      const { it } = findItem(ws, issue, item);
+      if (!it?.recap) return NOITEM;
+      it.recap.told = true;
+      save();
+      return OK;
+    },
     /** A launch started an agent on it. */
     startItem(ws, issue, item, launchId) {
       const { i, it } = findItem(ws, issue, item);
       if (!i) return NOISSUE;
       if (!it) return NOITEM;
-      Object.assign(it, { state: 'working', launchId: str(String(launchId ?? ''), 64) || null, sessionId: null, branches: [], doneBy: null, pr: null, startedAt: now() });
+      Object.assign(it, { state: 'working', launchId: str(String(launchId ?? ''), 64) || null, sessionId: null, branches: [], doneBy: null, pr: null, startedAt: now(), recap: null });
       save();
       return OK;
     },

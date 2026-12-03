@@ -1081,6 +1081,19 @@ dialog.heat-dlg .h-heat { margin-bottom: 0; }
 .gp-top { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; }
 .gl-paste-phase { margin: 6px 0 0; font-size: 11.5px; color: var(--fg-faint); }
 .gl-phase { flex: none; font-size: 12px; color: var(--fg-faint); white-space: nowrap; }
+/* Running a goal: its line's words, a part's recap, and the goal page's Run panel. Tints, no coloured borders. */
+.gl-run { flex: 0 1 auto; min-width: 0; font-size: 12px; color: var(--fg-faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gl-run[data-s="wait"], .gl-run[data-s="paused"] { color: var(--amber); }
+.gl-recap { background: color-mix(in srgb, var(--ok) 6%, var(--raise)); border-radius: var(--r-2); padding: 10px 14px; }
+.gl-recap[data-hold] { background: color-mix(in srgb, var(--amber) 7%, var(--raise)); }
+.gl-stop.gl-recap .gl-why { color: var(--amber); }
+.gl-recap-t { margin: 0 0 8px; font-size: 13px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
+.gp-run { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; margin: 0 0 12px; padding: 10px 14px; border-radius: var(--r-2); background: var(--raise); font-size: 13px; }
+.gp-run-what { flex: 1 0 100%; margin: 0; color: var(--fg-dim); }
+.gp-run label { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.gp-run select { width: auto; }
+.gp-run-words { font-size: 12px; color: var(--fg-faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.gp-run-words[data-s="wait"], .gp-run-words[data-s="paused"] { color: var(--amber); }
 .gl-drafts { display: grid; gap: 6px; margin: 0 0 8px; }
 .gl-draft { display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 6px 8px 6px 12px; border-radius: var(--r-2); background: var(--fill); font-size: 13px; }
 .gl-draft-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -4361,6 +4374,8 @@ function goalActs(acts, { g = null, item = null, s = null, stopKey = null, space
         const r = await isApi('back', { issue: issue.id, item: item.id }); if (r.ok) pickUp(issue, { ...item, state: 'todo' }, { anyway }); });
       case 'pickup': return b(isPickBusy.has(item.id) ? 'Starting…' : 'Pick up', () => pickUp(issue, item), '', { disabled: isPickBusy.has(item.id) });
       case 'add': return b('Add the first part', () => { openGoal(issue.id); startTyping({ kind: 'item', issue: issue.id }); });
+      case 'recap': return b(goalStop === stopKey ? 'Hide recap' : 'Recap', stop);
+      case 'pmerge': return partMergeBtn(issue, item);
       case 'wake': return b(down ? 'Wake it' : 'Carry on', (btn) => once(btn, async () => { const r = await api('/api/main/wake', { space }); if (!r.ok) toast(r.error || 'It could not be sent.', true); }), 'amber');
       default: return null;
     }
@@ -4372,7 +4387,7 @@ function closeOnEsc(node) {
   return node;
 }
 /** A branch's open panel: what that stop needs (its request card or drafted reply; else tell it, interrupt, dismiss). */
-const stopPanel = (key, s, tip) => closeOnEsc(stopBody(key, s, tip));
+const stopPanel = (key, s, tip, item = null) => closeOnEsc(tip.kind === 'ready' && item ? recapCard(item) : stopBody(key, s, tip));
 function stopBody(key, s, tip) {
   if (!s) return el('div', { class: 'gl-stop' }, el('p', { class: 'quiet', text: tip.kind === 'starting' ? 'Its agent is starting. It shows here once it is on the board.'
     : tip.kind === 'wake' ? tip.words : 'Its agent is no longer on the board.' }));
@@ -4417,6 +4432,7 @@ function goalNode(g, isOpen, outside = null) {
     el('button', { class: 'gl-chev', type: 'button', 'aria-expanded': String(isOpen), 'aria-label': `${isOpen ? 'Collapse' : 'Open'} ${outside ? 'Outside any goal' : g.title}` }, svgIcon('M9 6l6 6-6 6')),
     el('span', { class: 'gl-title', text: outside ? 'Outside any goal' : g.title }),
     !outside && g.phase ? el('span', { class: 'gl-phase', title: 'Only this phase\'s parts are handed out; the next opens when it is done', text: `Phase ${g.phase.at} of ${g.phase.of} · ${g.phase.title}` }) : null,
+    !outside && g.run ? el('span', { class: 'gl-run', 'data-s': runState(g.issue), title: runTitle(g.issue), text: g.run.words }) : null,
     !isOpen && branches.length ? el('span', { class: 'gl-dots' }, ...branches.slice(0, 8).map((b) => dotOf(b.tip))) : null,
     el('span', { class: 'gl-move', 'data-tone': isOpen ? 'grey' : tone, text: moveText(g, isOpen, outside) }),
     el('span', { class: 'grow' }),
@@ -4449,8 +4465,9 @@ function moveText(g, isOpen, outside) {
 function goalSig(g, isOpen, outside) {
   const bs = (outside ?? g.branches).map((b) => { const sid = b.s?.sessionId; const f = sid ? followOf(sid) : null;
     return [b.item?.id, b.item?.text, sid, b.s && label(b.s), b.tip.kind, TIMED.has(b.tip.kind) ? '' : b.tip.words, b.tip.acts, b.tip.tone, b.s?.gh?.pr?.number,
-      sid && (fuBusy.get(sid) ?? (f && fuBusy.get(f.sessionId))), f?.at, f?.sending, sid && armed?.key === 'merge:' + sid, sid && reqsOf(sid).map((p) => p.id), b.space]; });
-  return JSON.stringify([isOpen, goalStop, bs, outside ? null : [g.title, g.phase, g.shipped, g.total, Boolean(g.lastShippedAt), TIMED.has(g.move.kind) ? g.move.kind : g.move.words, g.move.acts,
+      sid && (fuBusy.get(sid) ?? (f && fuBusy.get(f.sessionId))), f?.at, f?.sending, sid && armed?.key === 'merge:' + sid, sid && reqsOf(sid).map((p) => p.id), b.space,
+      b.item && [armed?.key === 'pmerge:' + b.item.id, partMerging.get(b.item.id), b.item.prNow?.number]]; });
+  return JSON.stringify([isOpen, goalStop, bs, outside ? null : [g.title, g.phase, g.run?.words, g.shipped, g.total, Boolean(g.lastShippedAt), TIMED.has(g.move.kind) ? g.move.kind : g.move.words, g.move.acts,
     g.move.item?.id, g.ahead.slice(0, 1).map((x) => [x.id, x.text, isPickBusy.has(x.id)]), g.ahead.length]]);
 }
 /** Set the clock-bound words of a goal's node in place: each branch's line, the words after the title, Send's label. */
@@ -4471,7 +4488,8 @@ function refreshGoal(node, g, isOpen, outside) {
 function stopSig(b) {
   const sid = b.s?.sessionId, f = sid ? followOf(sid) : null, pr = b.s?.gh?.pr;
   return JSON.stringify([sid, b.tip.kind, sid && reqsOf(sid).map((p) => [p.id, reqOpen.has(p.id)]), sid && reqErr.get(sid), sid && (fuBusy.get(sid) ?? (f && fuBusy.get(f.sessionId))),
-    f && [f.at, f.verdict, f.ask, f.reply, f.sending, f.how, fuSure.has(f.sessionId)], sid && armed?.key === 'merge:' + sid, b.s && stateOf(b.s) === 'busy', pr?.number, pr?.checks, b.s && mergeable(pr)]);
+    f && [f.at, f.verdict, f.ask, f.reply, f.sending, f.how, fuSure.has(f.sessionId)], sid && armed?.key === 'merge:' + sid, b.s && stateOf(b.s) === 'busy', pr?.number, pr?.checks, b.s && mergeable(pr),
+    b.item && [b.item.recap, b.item.prNow, b.item.mergeError, armed?.key === 'pmerge:' + b.item.id, partMerging.get(b.item.id)]]);
 }
 /** Forget per-agent state whose moment has passed: a 'Sent.' once its follow-up is gone, a 'Merged' once the PR is no
  *  longer open to merge, request cards and errors once their request is answered, drafts of follow-ups that went. */
@@ -4551,7 +4569,7 @@ function renderGoals(vis) {
   const stopUnder = (gkey, branches, open) => {
     if (!open || !goalStop?.startsWith(gkey + '|')) return;
     const b = branches.find((x) => goalStop === `${gkey}|${x.item?.id ?? x.s?.sessionId ?? x.space}`);
-    if (b) put(`stop:${goalStop}`, stopSig(b), () => stopPanel(goalStop, b.s, b.tip));
+    if (b) put(`stop:${goalStop}`, stopSig(b), () => stopPanel(goalStop, b.s, b.tip, b.item));
   };
   for (const g of goals) {
     // A collapse held on needs that are gone is forgotten: the next need opens the goal.
@@ -4640,6 +4658,72 @@ async function fuAct(f, decision, btn, text) {
   if (r.result && r.result !== 'Sent.') toast(r.result);
 }
 /** Merge an agent's pull request, from its follow-up or its "PR ready" row: the row says so the moment you confirm. */
+// ---------- running a goal: its words, a part's recap and Merge, the Run panel ----------
+const partMerging = new Map(); // part id → what its Merge says while (and just after) it merges
+/** Merge a part's PR at the head its recap read, through the goal (its agent may be gone). */
+async function mergePart(issue, item) {
+  const p = item.prNow;
+  if (!p || partMerging.has(item.id)) return;
+  partMerging.set(item.id, `Merging #${p.number}…`);
+  render();
+  const r = await isApi('part-merge', { issue: issue.id, item: item.id, number: p.number, sha: p.sha });
+  if (r.ok) { partMerging.set(item.id, `Merged #${p.number}.`); toast(`Merged #${p.number}.`); setTimeout(() => { partMerging.delete(item.id); render(); }, 8000); }
+  else partMerging.delete(item.id);
+  render();
+}
+/** Merge #N for a part (click again to confirm), or what it says while merging. */
+function partMergeBtn(issue, item) {
+  const p = item?.prNow, busy = item ? partMerging.get(item.id) : null;
+  if (busy) return el('span', { class: 'gl-busy', role: 'status', text: busy });
+  if (!issue || !p) return null;
+  const key = `pmerge:${item.id}`, sure = armed?.key === key;
+  return el('button', { class: 'btn small gl-act' + (sure ? ' armed' : ''), 'data-tone': 'green', type: 'button', 'data-key': key,
+    text: sure ? `Confirm merge #${p.number}` : `Merge #${p.number}`, title: `Merge pull request #${p.number} with the repository’s default method. Click again to confirm.`,
+    onclick: (e) => { e.stopPropagation(); confirmOr(key, () => mergePart(issue, item)); } });
+}
+/** Whether a part's recap is of the PR head GitHub shows now, and that PR is ready. */
+const recapReady = (it) => Boolean(it?.prNow?.ready && it.recap && it.recap.pr === it.prNow.number && it.recap.sha === it.prNow.sha);
+/** A part's recap: what Claude read in its PR, why it holds a merge, and Merge (or what GitHub still waits for). */
+function recapCard(item) {
+  const i = (snap.issues ?? []).find((x) => x.items.some((y) => y.id === item.id)), p = item.prNow, r = item.recap;
+  if (!i || !p || !r) return el('div', { class: 'gl-stop' }, el('p', { class: 'quiet', text: 'Its recap is not there any more.' }));
+  return el('div', { class: 'gl-stop gl-recap', 'data-hold': r.hold ? '' : null },
+    r.hold ? el('p', { class: 'gl-why', text: `Held: ${r.why || 'Claude asks you to read it first.'}` }) : null,
+    item.mergeError ? el('p', { class: 'gl-why', text: `Glue could not merge it: ${item.mergeError}` }) : null,
+    el('p', { class: 'gl-recap-t', text: r.text }),
+    el('div', { class: 'gl-stop-row' },
+      p.mergeNow ? partMergeBtn(i, item) : el('span', { class: 'quiet', text: `PR #${p.number} ${p.why}` }),
+      el('span', { class: 'grow' }),
+      p.url ? el('a', { class: 'btn quiet small', href: p.url, target: '_blank', rel: 'noopener', text: `Open PR #${p.number} ↗` }) : null));
+}
+/** A running goal's state for its words' tint: paused, waiting on the owner, or on. */
+const runState = (i) => (i?.run?.paused ? 'paused' : i?.wait ? 'wait' : 'on');
+const runTitle = (i) => `${i.run.at} at once · ${i.run.merge ? 'Glue merges green PRs whose recap raises nothing' : 'you merge each PR'}. Change it on the goal's page.`;
+let runOpen = null;           // the goal whose Run panel is open
+const runDraft = new Map();   // goal id → { at, merge } changed in its open Run panel
+/** Open a goal's Run panel, on its page. */
+function openRun(i) { if (goalOpen !== i.id) openGoal(i.id); runOpen = i.id; render(); }
+/** The goal page's Run panel: how many agents at once, whether Glue merges green PRs; start, save, resume or stop. */
+function runPanel(i) {
+  const r = i.run ?? { on: false, at: 2, merge: false, paused: null }, d = runDraft.get(i.id) ?? { at: r.at, merge: r.merge };
+  const at = el('select', { class: 'field', 'aria-label': 'Agents at once' }, ...[1, 2, 3, 4].map((n) => el('option', { value: String(n), text: String(n) })));
+  at.value = String(d.at);
+  at.onchange = () => runDraft.set(i.id, { ...(runDraft.get(i.id) ?? d), at: Number(at.value) });
+  const merge = el('input', { type: 'checkbox' });
+  merge.checked = d.merge;
+  merge.onchange = () => runDraft.set(i.id, { ...(runDraft.get(i.id) ?? d), merge: merge.checked });
+  const close = () => { runOpen = null; runDraft.delete(i.id); render(); };
+  const go = async () => { const v = runDraft.get(i.id) ?? d; close(); await isApi('run', { issue: i.id, on: true, at: v.at, merge: v.merge }); };
+  return el('div', { class: 'gp-run' },
+    el('p', { class: 'gp-run-what', text: 'Glue starts the parts of the current phase, a few at once, in the goal’s folder. Each agent ends with a pull request and never merges it. When a PR is ready, Claude recaps it and you get one alert.' }),
+    el('label', {}, 'At once', at),
+    el('label', { title: 'When a PR’s checks pass and its recap raises nothing, Glue merges it. Off: you press Merge.' }, merge, 'Glue merges green PRs'),
+    el('span', { class: 'grow' }),
+    r.on ? el('button', { class: 'btn small', type: 'button', text: 'Stop running', title: 'Nothing more starts, no recaps or merges. Agents already on parts carry on.',
+      onclick: async () => { close(); await isApi('run', { issue: i.id, on: false }); } }) : null,
+    el('button', { class: 'btn small gl-act', 'data-tone': 'green', type: 'button', text: !r.on ? 'Start running' : r.paused ? 'Resume' : 'Save', onclick: go }),
+    el('button', { class: 'btn quiet small', type: 'button', text: 'Cancel', onclick: close }));
+}
 async function mergeSession(sessionId, pr) {
   if (fuBusy.has(sessionId)) return;
   fuBusy.set(sessionId, `Merging #${pr.number}…`);
@@ -5450,17 +5534,20 @@ function renderGoalPage() {
   const tidy = tidying?.issue === i.id ? tidying : null, todoN = i.items.filter(inNow).length;
   const proposed = (snap.drafts ?? []).filter((d) => d.kind === 'parts' && d.issue === i.id);
   const sig = JSON.stringify([i, snap.spaces, snap.sessions.filter((s) => named.has(s.sessionId)).map((s) => [s.sessionId, stateOf(s), label(s)]), [...isDoneOpen],
-    typingKey(isTyping), isSpacePick, isDeleting, [...isPickBusy], tidy, proposed.map((d) => d.id)]);
+    typingKey(isTyping), isSpacePick, isDeleting, [...isPickBusy], tidy, proposed.map((d) => d.id), runOpen === i.id, armed?.key, [...partMerging]]);
   patch(page, sig, () => [
     el('div', { class: 'gp-top' },
       el('button', { class: 'btn quiet small gp-back', type: 'button', title: 'Back to the goals (Esc)', onclick: () => openGoal(null) }, svgIcon('M15 6l-6 6 6 6'), 'Goals'),
+      i.run?.on ? el('span', { class: 'gp-run-words', 'data-s': runState(i), title: runTitle(i), text: HB.goalOf(i, { sessions: new Map(), reqsOf: () => [], followOf: () => null, stateOf }).run?.words ?? '' }) : null,
       el('span', { class: 'grow' }),
+      runOpen !== i.id ? el('button', { class: 'btn quiet small', type: 'button', text: i.run?.on ? 'Run…' : 'Run', title: 'Glue starts this goal’s parts and tells you when each PR is ready', onclick: () => openRun(i) }) : null,
       todoN >= 2 && !tidy?.proposal ? el('button', { class: 'btn quiet small', type: 'button', disabled: Boolean(tidy?.busy), text: tidy?.busy ? 'Claude is tidying…' : 'Tidy parts',
         title: 'Claude merges parts that are one piece of work and moves explanation to the context. You see it before anything changes.', onclick: () => tidyGoal(i) }) : null,
       i.items.length ? el('span', { class: 'gl-prog', title: `${done} of ${i.items.length} parts done` },
         el('span', { class: 'gl-bar' }, el('i', { style: `width:${Math.round((100 * done) / i.items.length)}%` })), `${done}/${i.items.length}`) : null,
       next ? el('button', { class: 'btn small gl-act', type: 'button', disabled: isPickBusy.has(next.id), text: isPickBusy.has(next.id) ? 'Starting…' : 'Pick up next',
         title: `Start an agent on “${next.text}”`, onclick: () => pickUp(i, next) }) : null),
+    runOpen === i.id ? runPanel(i) : null,
     tidy?.proposal ? tidyPanel(i) : null,
     ...proposed.map((d) => proposedParts(i, d)),
     issueBlock(it, list, true)]);
@@ -5512,6 +5599,7 @@ function issueBlock(i, list, page = false) {
         ['Rename', () => startTyping({ kind: 'title', issue: i.id }, i.title)],
         [i.notes ? 'Edit notes…' : 'Add notes…', () => { isFold.delete(i.id); isOpened.add(i.id); saveIsFold(); startTyping({ kind: 'notes', issue: i.id }, i.notes ?? ''); }],
         ['Use space…', () => { isSpacePick = i.id; render(); }],
+        [i.run?.on ? 'Run settings…' : 'Run…', () => openRun(i)],
         [i.phases?.length ? 'Add a phase' : 'Add phases', () => { isFold.delete(i.id); saveIsFold(); if (goalOpen !== i.id) openGoal(i.id); startTyping({ kind: 'phase-new', issue: i.id }); }],
         ['Delete…', () => { isDeleting = i.id; render(); }, true],
       ]),
@@ -5541,7 +5629,7 @@ function issueBlock(i, list, page = false) {
 /** A part's row, then (opened) its note (its first line, faint; a click edits it) and its files: the context its agent
  *  is given. */
 function partNodes(i, it, page) {
-  return [itemRow(i, it, i.items, page),
+  return [itemRow(i, it, i.items, page), page && recapReady(it) ? recapCard(it) : null,
     (page || isItemOpen.has(it.id)) && it.note && !(isTyping?.kind === 'note' && isTyping.item === it.id) ? el('button', { class: 'is-notes of-item', type: 'button', title: it.note,
       onclick: () => startTyping({ kind: 'note', issue: i.id, item: it.id }, it.note) }, el('span', { class: 'is-notes-t', text: it.note.split('\n')[0] })) : null,
     page || isItemOpen.has(it.id) ? fileChips(i, it) : null,
@@ -7521,6 +7609,7 @@ function setGlueAlerts(box, g) {
     setOpt('Requests waiting on you', 'A permission, a question or a plan.', setSwitch('n-requests', 'Alert for requests waiting on you', n.requests, (on) => setGlue({ notify: { requests: on } }))),
     setOpt('CI failures', 'A check fails on a pull request or on the default branch.', setSwitch('n-ci', 'Alert for CI failures', n.ci, (on) => setGlue({ notify: { ci: on } }))),
     setOpt('The PR watcher', 'Auto-fix asked an agent for a fix, needs your click, or gave up.', setSwitch('n-watcher', 'Alert for the PR watcher', n.watcher, (on) => setGlue({ notify: { watcher: on } }))),
+    setOpt('A running goal’s PRs', 'A pull request is ready for you to merge, with Claude’s recap. Once per PR.', setSwitch('n-ready', 'Alert when a running goal’s PR is ready', n.ready !== false, (on) => setGlue({ notify: { ready: on } }))),
     setOpt(`Count in the title and ${DOCK}`, `How many requests wait, as (2) before the window’s name and on the ${DOCK} icon.`, setSwitch('title-count', `Count in the title and ${DOCK}`, g.titleCount, (on) => setGlue({ titleCount: on }))),
   ]);
 }
