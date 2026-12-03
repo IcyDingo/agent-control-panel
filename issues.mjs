@@ -34,11 +34,12 @@ function choicesIn(c) {
   return Object.keys(out).length ? out : null;
 }
 /** A goal's run (running a goal: Glue starts its parts): off unless turned on, 1–4 agents at once, merging off. */
-const RUN_OFF = { on: false, at: 2, merge: false, paused: null };
+const RUN_OFF = { on: false, at: 2, merge: false, paused: null, orch: true };
 const atIn = (v) => Math.min(4, Math.max(1, Number.isInteger(v) ? v : 2));
 function runIn(r) {
   if (!r || typeof r !== 'object') return { ...RUN_OFF };
-  return { on: r.on === true, at: atIn(r.at), merge: r.merge === true, paused: r.on === true ? str(r.paused, 300) ?? null : null };
+  return { on: r.on === true, at: atIn(r.at), merge: r.merge === true, paused: r.on === true ? str(r.paused, 300) ?? null : null,
+    orch: r.orch === undefined ? r.on !== true : r.orch !== false }; // a run kept from before orchestrators keeps Glue's own loop
 }
 /** A part's recap: Claude's read of its PR at one head, and whether the owner was told of that PR. */
 function recapIn(r) {
@@ -345,13 +346,14 @@ export function createIssues({ file, now = Date.now } = {}) {
     },
     /** Run the goal or not, and how: `on`, `at` (1–4 at once), `merge` (Glue merges green PRs). Turning it on resumes
      *  a paused run. */
-    setRun(ws, issue, { on, at, merge } = {}) {
+    setRun(ws, issue, { on, at, merge, orch } = {}) {
       const i = find(ws, issue);
       if (!i) return NOISSUE;
       const r = i.run ?? { ...RUN_OFF };
       if (on !== undefined) { r.on = on === true; r.paused = null; }
       if (at !== undefined) r.at = atIn(Number(at));
       if (merge !== undefined) r.merge = merge === true;
+      if (orch !== undefined) r.orch = orch !== false;
       i.run = r;
       save();
       return OK;

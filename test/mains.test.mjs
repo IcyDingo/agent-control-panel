@@ -15,7 +15,7 @@ function mk(over = {}) {
   let t = 1_000_000;
   const fx = { up: true, canSend: true, result: { ok: true }, workers: [] }, sends = [], told = [];
   const m = createMains({
-    spaces: () => [{ ws: 'default', space: 'sp1', main: { sessionId: MAIN, up: fx.up }, agents: fx.workers }],
+    spaces: () => [{ ws: 'default', space: 'sp1', main: { sessionId: MAIN, up: fx.up }, agents: fx.workers, ...(fx.cap === false ? { cap: false } : {}) }],
     canSend: () => fx.canSend, send: async (id, text) => { sends.push({ id, text }); return typeof fx.result === 'function' ? fx.result() : fx.result; },
     setTold: (ws, sid, key) => { told.push([ws, sid, key]); const w = fx.workers.find((x) => x.sessionId === sid); if (w) w.told = key; },
     now: () => t, log: () => {}, ...over });
@@ -255,4 +255,32 @@ test('an agent that waits on the owner is told of, even having said nothing; onc
   await k.tick();
   await k.tick(QUIET_MS);
   assert.equal(k.sends.length, 2);
+});
+
+test('an orchestrator is told its goal, its limits, that it writes the recaps and never merges', async () => {
+  const { goalBrief } = await import('../mains.mjs');
+  const b = goalBrief({ goal: 'Signup <b>flow</b>', at: 2, merge: false, models: ['sonnet', 'haiku'] });
+  assert.match(b, /orchestrator of the goal "Signup bflow\/b"|orchestrator of the goal "Signup flow"/);
+  assert.doesNotMatch(b, /<b>/);
+  assert.match(b, /read_goal/);
+  assert.match(b, /start_part/);
+  assert.match(b, /write_recap/);
+  assert.match(b, /2 parts? at once/);
+  assert.match(b, /current phase/);
+  assert.match(b, /never merge/i);
+  assert.match(b, /the owner merges/i);
+  assert.match(b, /sonnet, haiku/);
+  assert.match(b, /propose_parts/);
+  assert.match(b, /Do not poll/);
+  const m = goalBrief({ goal: 'Signup', at: 3, merge: true, models: ['sonnet'] });
+  assert.match(m, /Glue merges a PR itself/);
+});
+
+test('a goal\'s orchestrator is never held by the notice cap: its run would stall with no one told', async () => {
+  const k = mk({ maxNotices: 2 });
+  k.fx.cap = false;
+  k.fx.workers = [worker(1)];
+  for (let n = 1; n <= 4; n++) { Object.assign(k.fx.workers[0], { state: 'idle', said: `Report ${n}.`, key: `r${n}` }); await k.tick(); await k.tick(QUIET_MS); }
+  assert.equal(k.sends.length, 4);
+  assert.deepEqual(k.m.view('default'), {});
 });

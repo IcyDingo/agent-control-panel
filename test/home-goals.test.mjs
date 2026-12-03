@@ -178,3 +178,18 @@ test('a part whose PR is ready shows PR #N ready with recap and merge', () => {
   const top = goalOf({ id: 'g', title: 'G', items: [part()] }, ctxOf([])).move;
   assert.deepEqual([top.kind, top.acts], ['ready', ['recap', 'pmerge']], 'the goal\'s move on its line');
 });
+
+test('a goal run by an orchestrator says what it is doing, and that it starts the next part', () => {
+  const run = { on: true, at: 2, merge: false, paused: null, orch: true };
+  const g = (orch, wait = '', r = run) => goalOf({ id: 'g', title: 'G', items: [it('a', 'todo')], run: r, wait, orch }, ctxOf([]));
+  assert.equal(g(null).run.words, 'Starting its orchestrator');
+  assert.equal(g({ sessionId: null, up: false, state: 'starting', said: '' }).run.words, 'Starting its orchestrator');
+  assert.equal(g({ sessionId: 's', up: true, state: 'busy', said: 'x' }).run.words, 'Orchestrator working · 2 at once');
+  assert.equal(g({ sessionId: 's', up: true, state: 'idle', said: 'x' }).run.words, 'Orchestrator waiting on its parts · 2 at once');
+  assert.equal(g({ sessionId: 's', up: true, state: 'idle', said: 'x' }, 'Waiting on you: 1 PR to merge').run.words, 'Waiting on you: 1 PR to merge', 'what waits on the owner first');
+  assert.equal(g({ sessionId: 's', up: false, state: 'failed', said: '' }, '', { ...run, paused: 'the orchestrator stopped. Resume starts a new one' }).run.words,
+    'Paused: the orchestrator stopped. Resume starts a new one');
+  const m = g({ sessionId: 's', up: true, state: 'idle', said: '' }).move;
+  assert.deepEqual([m.kind, m.words], ['queued', 'The orchestrator starts the next part']);
+  assert.equal(g(null, '', { ...run, orch: false }).run.words, 'Running · 2 at once', 'without one, as before');
+});

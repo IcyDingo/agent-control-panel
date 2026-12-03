@@ -1087,6 +1087,17 @@ dialog.heat-dlg .h-heat { margin-bottom: 0; }
 .gl-recap { background: color-mix(in srgb, var(--ok) 6%, var(--raise)); border-radius: var(--r-2); padding: 10px 14px; }
 .gl-recap[data-hold] { background: color-mix(in srgb, var(--amber) 7%, var(--raise)); }
 .gl-stop.gl-recap .gl-why { color: var(--amber); }
+.gp-orch { margin: 0 0 12px; padding: 10px 14px; border-radius: var(--r-2); background: color-mix(in srgb, var(--run) 7%, var(--raise)); font-size: 13px; }
+.gp-orch[data-s="down"] { background: color-mix(in srgb, var(--stop) 7%, var(--raise)); }
+.gp-orch-top { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.gp-orch-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--fg-faint); }
+.gp-orch[data-s="busy"] .gp-orch-dot { background: var(--run); }
+.gp-orch[data-s="down"] .gp-orch-dot { background: var(--stop); }
+.gp-orch-name { font-weight: 600; white-space: nowrap; }
+.gp-orch-st { color: var(--fg-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.gp-orch-said { margin: 6px 0 0; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+.gp-orch-tell { display: flex; gap: 8px; margin-top: 8px; }
+.gp-orch-tell input { flex: 1; min-width: 0; }
 .gl-recap-t { margin: 0 0 8px; font-size: 13px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
 .gp-run { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; margin: 0 0 12px; padding: 10px 14px; border-radius: var(--r-2); background: var(--raise); font-size: 13px; }
 .gp-run-what { flex: 1 0 100%; margin: 0; color: var(--fg-dim); }
@@ -4698,24 +4709,56 @@ function recapCard(item) {
 }
 /** A running goal's state for its words' tint: paused, waiting on the owner, or on. */
 const runState = (i) => (i?.run?.paused ? 'paused' : i?.wait ? 'wait' : 'on');
-const runTitle = (i) => `${i.run.at} at once · ${i.run.merge ? 'Glue merges green PRs whose recap raises nothing' : 'you merge each PR'}. Change it on the goal's page.`;
+const runTitle = (i) => `${i.run.orch !== false ? 'With an orchestrator · ' : ''}${i.run.at} at once · ${i.run.merge ? 'Glue merges green PRs whose recap raises nothing' : 'you merge each PR'}. Change it on the goal's page.`;
+const orchDraft = new Map(); // goal id → what was typed to its orchestrator
+/** A running goal's orchestrator on its page: what it does and said last, Open, and a line to tell it something. */
+function orchCard(i) {
+  const o = i.orch;
+  if (!o) return i.run?.on && i.run.orch !== false && !i.run.paused ? el('div', { class: 'gp-orch' }, el('div', { class: 'gp-orch-top' }, el('span', { class: 'gp-orch-dot' }),
+    el('span', { class: 'gp-orch-name', text: 'Orchestrator' }), el('span', { class: 'gp-orch-st', text: 'starting…' }))) : null;
+  const s = o.sessionId ? snap.sessions.find((x) => x.sessionId === o.sessionId) : null;
+  const st = !o.sessionId || o.state === 'starting' ? 'starting…' : !o.up ? 'stopped' : o.state === 'busy' ? 'working' : o.state === 'waiting' ? 'waits on you' : 'waiting on its parts';
+  const input = el('input', { class: 'field gp-orch-in', type: 'text', placeholder: 'Tell the orchestrator…', 'aria-label': 'Tell the orchestrator', value: orchDraft.get(i.id) ?? '' });
+  input.oninput = () => orchDraft.set(i.id, input.value);
+  const send = async () => {
+    const text = input.value.trim();
+    if (!text || !s) return;
+    if (await tellAgent(s, text, 'Sent to the orchestrator.')) { orchDraft.delete(i.id); input.value = ''; }
+  };
+  input.onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } };
+  return el('div', { class: 'gp-orch', 'data-s': !o.up && o.sessionId ? 'down' : o.state === 'busy' ? 'busy' : 'rest' },
+    el('div', { class: 'gp-orch-top' },
+      el('span', { class: 'gp-orch-dot' }),
+      el('span', { class: 'gp-orch-name', text: 'Orchestrator' }),
+      el('span', { class: 'gp-orch-st', text: st }),
+      el('span', { class: 'grow' }),
+      s ? el('button', { class: 'btn quiet small', type: 'button', text: 'Open', title: 'Its whole conversation: the run as it went', onclick: () => openAgent(s) }) : null),
+    o.said ? el('p', { class: 'gp-orch-said', text: o.said }) : null,
+    s && o.up ? el('div', { class: 'gp-orch-tell' }, input, el('button', { class: 'btn small', type: 'button', text: 'Send', onclick: send })) : null);
+}
 let runOpen = null;           // the goal whose Run panel is open
 const runDraft = new Map();   // goal id → { at, merge } changed in its open Run panel
 /** Open a goal's Run panel, on its page. */
 function openRun(i) { if (goalOpen !== i.id) openGoal(i.id); runOpen = i.id; render(); }
 /** The goal page's Run panel: how many agents at once, whether Glue merges green PRs; start, save, resume or stop. */
 function runPanel(i) {
-  const r = i.run ?? { on: false, at: 2, merge: false, paused: null }, d = runDraft.get(i.id) ?? { at: r.at, merge: r.merge };
+  const r = i.run ?? { on: false, at: 2, merge: false, paused: null, orch: true }, d = runDraft.get(i.id) ?? { at: r.at, merge: r.merge, orch: r.orch !== false };
   const at = el('select', { class: 'field', 'aria-label': 'Agents at once' }, ...[1, 2, 3, 4].map((n) => el('option', { value: String(n), text: String(n) })));
   at.value = String(d.at);
   at.onchange = () => runDraft.set(i.id, { ...(runDraft.get(i.id) ?? d), at: Number(at.value) });
   const merge = el('input', { type: 'checkbox' });
   merge.checked = d.merge;
   merge.onchange = () => runDraft.set(i.id, { ...(runDraft.get(i.id) ?? d), merge: merge.checked });
+  const orch = el('input', { type: 'checkbox' });
+  orch.checked = d.orch;
+  orch.onchange = () => { runDraft.set(i.id, { ...(runDraft.get(i.id) ?? d), orch: orch.checked }); render(); };
   const close = () => { runOpen = null; runDraft.delete(i.id); render(); };
-  const go = async () => { const v = runDraft.get(i.id) ?? d; close(); await isApi('run', { issue: i.id, on: true, at: v.at, merge: v.merge }); };
+  const go = async () => { const v = runDraft.get(i.id) ?? d; close(); await isApi('run', { issue: i.id, on: true, at: v.at, merge: v.merge, orch: v.orch }); };
   return el('div', { class: 'gp-run' },
-    el('p', { class: 'gp-run-what', text: 'Glue starts the parts of the current phase, a few at once, in the goal’s folder. Each agent ends with a pull request and never merges it. When a PR is ready, Claude recaps it and you get one alert.' }),
+    el('p', { class: 'gp-run-what', text: d.orch
+      ? 'An orchestrator (one Opus session, only while the goal runs) starts the parts of the current phase, a few at once, in the goal’s folder, and writes each agent’s task. Each agent ends with a pull request and never merges it. When a PR is ready, the orchestrator recaps it and you get one alert. You can read it and talk to it here.'
+      : 'Glue starts the parts of the current phase, a few at once, in the goal’s folder. Each agent ends with a pull request and never merges it. When a PR is ready, Claude recaps it and you get one alert.' }),
+    el('label', { title: 'Off: Glue starts the parts itself, with their own words as the task, and Sonnet recaps each PR.' }, orch, 'With an orchestrator'),
     el('label', {}, 'At once', at),
     el('label', { title: 'When a PR’s checks pass and its recap raises nothing, Glue merges it. Off: you press Merge.' }, merge, 'Glue merges green PRs'),
     el('span', { class: 'grow' }),
@@ -5534,7 +5577,8 @@ function renderGoalPage() {
   const tidy = tidying?.issue === i.id ? tidying : null, todoN = i.items.filter(inNow).length;
   const proposed = (snap.drafts ?? []).filter((d) => d.kind === 'parts' && d.issue === i.id);
   const sig = JSON.stringify([i, snap.spaces, snap.sessions.filter((s) => named.has(s.sessionId)).map((s) => [s.sessionId, stateOf(s), label(s)]), [...isDoneOpen],
-    typingKey(isTyping), isSpacePick, isDeleting, [...isPickBusy], tidy, proposed.map((d) => d.id), runOpen === i.id, armed?.key, [...partMerging]]);
+    typingKey(isTyping), isSpacePick, isDeleting, [...isPickBusy], tidy, proposed.map((d) => d.id), runOpen === i.id, armed?.key, [...partMerging], runDraft.get(i.id)?.orch]);
+  const orchSel = act?.classList?.contains('gp-orch-in') && page.contains(act) ? [act.selectionStart, act.selectionEnd] : null; // typing to the orchestrator: kept across a redraw
   patch(page, sig, () => [
     el('div', { class: 'gp-top' },
       el('button', { class: 'btn quiet small gp-back', type: 'button', title: 'Back to the goals (Esc)', onclick: () => openGoal(null) }, svgIcon('M15 6l-6 6 6 6'), 'Goals'),
@@ -5548,10 +5592,12 @@ function renderGoalPage() {
       next ? el('button', { class: 'btn small gl-act', type: 'button', disabled: isPickBusy.has(next.id), text: isPickBusy.has(next.id) ? 'Starting…' : 'Pick up next',
         title: `Start an agent on “${next.text}”`, onclick: () => pickUp(i, next) }) : null),
     runOpen === i.id ? runPanel(i) : null,
+    orchCard(i),
     tidy?.proposal ? tidyPanel(i) : null,
     ...proposed.map((d) => proposedParts(i, d)),
     issueBlock(it, list, true)]);
   if (typing) { const inp = page.querySelector('.is-input'); if (inp && inp !== document.activeElement) { inp.focus(); try { inp.setSelectionRange(typing[0], typing[1]); } catch {} } }
+  if (orchSel) { const inp = page.querySelector('.gp-orch-in'); if (inp && inp !== document.activeElement) { inp.focus(); try { inp.setSelectionRange(orchSel[0], orchSel[1]); } catch {} } }
 }
 // Esc on the page (not while typing) goes back to the goals.
 document.addEventListener('keydown', (e) => {

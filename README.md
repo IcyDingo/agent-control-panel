@@ -603,6 +603,33 @@ pick up by hand counts as one of the places. A goal never has more than twice th
 - Paused only stops starting. **Stop running** stops starting, recaps and merges. Neither one stops an agent. A run
   ends by itself when every part is done.
 
+#### With an orchestrator
+
+**With an orchestrator** is on by default in the Run panel. The goal then gets one Opus Claude Code session of its
+own, only while it runs: its space's main agent (a watcher the space had steps aside). It runs the goal phase by phase,
+and Glue's rules above still hold.
+
+- **It starts the parts.** It decides which parts of the current phase go first, writes each agent's task from the
+  goal, its context and what earlier parts did, and starts it with its `start_part` tool. Glue adds the part itself,
+  its files and the goal's context, and refuses a part of a later phase, a part that is done or taken, and anything
+  past the number at once.
+- **It reads the PRs and writes the recaps.** Glue sends it a message when a part's agent stops, fails, waits on you,
+  or its PR turns ready (no polling). It reads the PR (read-only `git` and `gh`) and writes the recap with
+  `write_recap`, for the head it read. Glue refuses a recap of an older head. Then it's as above: one alert per PR,
+  **Merge** on the part, and Glue merges only when the goal says so and the recap doesn't hold it.
+- **It never merges or edits.** File edits are taken away from it, `gh pr merge` and `git push` are denied, and it
+  can't start workers of its own or reach another goal, space or workspace. It can answer a part's agent
+  (`tell_worker`) or stop one on the wrong track (`interrupt_worker`). It can propose parts through Glue's toolbox,
+  and you confirm them.
+- **You can see it.** The goal's line says what it does ("Orchestrator working · 2 at once"). On the goal's page a
+  card shows what it said last, **Open** shows its whole conversation (the run as it went), and you can tell it
+  something there.
+- **Stop running** (or the run's end, or deleting the goal) stops it and takes it off the board, keeping its
+  conversation. Its key opens nothing after that. One that stops by itself (a crash, a limit) pauses the run with
+  "the orchestrator stopped". **Resume** starts a new one.
+- Without an orchestrator, Run is Glue's own loop: parts start with their own words as the task, and Sonnet recaps
+  each PR.
+
 ### Glue's toolbox
 
 Glue adds a small MCP server, `glue-tools`, to every Claude login it uses, so any Claude Code session (one Glue

@@ -375,18 +375,18 @@ test('a goal grows by hand past 50 parts, as before phases', () => {
 test('a goal carries its run: off by default, at clamped, paused cleared by Run again, kept across a restart', () => {
   const { file, s } = mk();
   const { id } = s.create('w', 'Run me');
-  assert.deepEqual(s.list('w')[0].run, { on: false, at: 2, merge: false, paused: null });
+  assert.deepEqual(s.list('w')[0].run, { on: false, at: 2, merge: false, paused: null, orch: true });
   assert.equal(s.setRun('w', id, { on: true, at: 9 }).ok, true);
-  assert.deepEqual(s.list('w')[0].run, { on: true, at: 4, merge: false, paused: null });
+  assert.deepEqual(s.list('w')[0].run, { on: true, at: 4, merge: false, paused: null, orch: true });
   s.setRun('w', id, { at: 0, merge: true });
-  assert.deepEqual(s.list('w')[0].run, { on: true, at: 1, merge: true, paused: null });
+  assert.deepEqual(s.list('w')[0].run, { on: true, at: 1, merge: true, paused: null, orch: true });
   s.pauseRun('w', id, 'no folder yet');
   assert.equal(s.list('w')[0].run.paused, 'no folder yet');
   s.setRun('w', id, { on: true });
   assert.equal(s.list('w')[0].run.paused, null, 'Run again resumes');
-  assert.deepEqual(createIssues({ file }).list('w')[0].run, { on: true, at: 1, merge: true, paused: null });
+  assert.deepEqual(createIssues({ file }).list('w')[0].run, { on: true, at: 1, merge: true, paused: null, orch: true });
   s.endRun('w', id);
-  assert.deepEqual(s.list('w')[0].run, { on: false, at: 1, merge: true, paused: null });
+  assert.deepEqual(s.list('w')[0].run, { on: false, at: 1, merge: true, paused: null, orch: true });
   assert.equal(s.setRun('w', 'nope', { on: true }).ok, false);
 });
 
@@ -404,4 +404,20 @@ test('a part keeps its recap per PR head, and whether it was told', () => {
   assert.equal(s.list('w')[0].items[0].recap.told, true, 'told is per PR: a new head of the same PR keeps it');
   s.setRecap('w', id, it, { pr: 13, sha: 'x', text: 'Again.', hold: false, why: '' });
   assert.equal(s.list('w')[0].items[0].recap.told, false, 'another PR is told again');
+});
+
+test('a run is with an orchestrator unless turned off, also for a goal kept before there were orchestrators', () => {
+  const { file, s } = mk();
+  const { id } = s.create('w', 'Orchestrated');
+  assert.equal(s.list('w')[0].run.orch, true);
+  s.setRun('w', id, { orch: false });
+  assert.equal(s.list('w')[0].run.orch, false);
+  assert.equal(createIssues({ file }).list('w')[0].run.orch, false, 'kept');
+  const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+  delete raw.ws.w[0].run.orch;
+  fs.writeFileSync(file, JSON.stringify(raw));
+  assert.equal(createIssues({ file }).list('w')[0].run.orch, true, 'an old goal not running gets one at its next Run');
+  raw.ws.w[0].run.on = true;
+  fs.writeFileSync(file, JSON.stringify(raw));
+  assert.equal(createIssues({ file }).list('w')[0].run.orch, false, 'one already running keeps Glue\'s own loop: an upgrade starts no Opus session');
 });

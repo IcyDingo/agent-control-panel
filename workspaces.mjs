@@ -63,7 +63,8 @@ const mainIn = (m) => (m && typeof m === 'object' && Number.isFinite(m.at) && (s
       repo: typeof m.repo === 'string' && path.isAbsolute(m.repo) ? m.repo : null, at: m.at,
       ...(/^[0-9a-f]{64}$/.test(m.keyHash ?? '') ? { keyHash: m.keyHash } : {}), ...(str(m.login, 64) ? { login: str(m.login, 64) } : {}),
       ...(/^[\w.-]{1,120}\.json$/.test(m.file ?? '') ? { file: m.file } : {}), // the name of the file its key is in: a name only, never a path
-      ...(m.spawn === false ? { spawn: false } : {}), started: Number.isInteger(m.started) && m.started > 0 ? m.started : 0 } : null);
+      ...(m.spawn === false ? { spawn: false } : {}), started: Number.isInteger(m.started) && m.started > 0 ? m.started : 0,
+      ...(str(m.goal, 64) && /^[\w-]{1,64}$/.test(m.goal) ? { goal: m.goal } : {}) } : null); // `goal`: the goal it orchestrates (a goal's orchestrator)
 /** A kept member's role: a worker and the model it was started on, for one a main agent started; and for any member
  *  (`told`) the fingerprint of the last message of its that its space's main agent was told of. */
 const roleIn = (m) => ({ ...(m?.worker === true ? { worker: true, ...(str(m.model, 40) ? { model: str(m.model, 40) } : {}) } : {}), ...(str(m?.told, 64) ? { told: str(m.told, 64) } : {}) });
@@ -430,18 +431,18 @@ export function createStore({ file, home = '', profiles = [], codex = null } = {
     // ---- spaces
     /** A workspace's spaces, in the order they were made; one with a main agent says which session and its model. */
     spacesOf: (ws) => (st.spaces[ws]?.list ?? []).map((x) => ({ id: x.id, name: x.name, ...(x.goal ? { goal: x.goal } : {}),
-      ...(x.main ? { main: { sessionId: x.main.sessionId, model: x.main.model, spawn: x.main.spawn !== false, started: x.main.started ?? 0 } } : {}) })),
+      ...(x.main ? { main: { sessionId: x.main.sessionId, model: x.main.model, spawn: x.main.spawn !== false, started: x.main.started ?? 0, ...(x.main.goal ? { goal: x.main.goal } : {}) } } : {}) })),
     /** A space's main-agent slot ({ sessionId, launchId, model, repo, at }), or null. */
     mainOf: (ws, id) => { const m = st.spaces[ws]?.list.find((y) => y.id === id)?.main; return m ? { ...m } : null; },
     /**
      * Give a space its main agent: `{ sessionId }` for a session already in the space, or `{ launchId }` for one just
      * started, which takes the slot until it shows up (claimMain). One per space: whoever held the slot loses it.
      */
-    setMain(ws, id, { sessionId = null, launchId = null, model = '', repo = null, keyHash = null, login = null, file = null, spawn = true, started = 0 } = {}, now = Date.now()) {
+    setMain(ws, id, { sessionId = null, launchId = null, model = '', repo = null, keyHash = null, login = null, file = null, spawn = true, started = 0, goal = null } = {}, now = Date.now()) {
       if (!st.workspaces[ws]) return NOWS;
       const x = st.spaces[ws]?.list.find((y) => y.id === id);
       if (!x) return NOSPACE;
-      const main = mainIn({ sessionId, launchId, model, repo, keyHash, login, file, spawn, started, at: now });
+      const main = mainIn({ sessionId, launchId, model, repo, keyHash, login, file, spawn, started, goal, at: now });
       if (!main) return { ok: false, error: 'No such session.' };
       if (main.sessionId && st.spaces[ws].members[main.sessionId]?.space !== id) return { ok: false, error: 'A main agent is a session of its own space.' };
       x.main = main;
