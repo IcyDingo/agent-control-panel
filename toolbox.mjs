@@ -60,18 +60,30 @@ export function goalFromTool(v) {
  *  them changes anything until the owner clicks on Home). */
 export const TOOLBOX_NAME = 'glue-tools', TOOLBOX_ALLOW = 'mcp__glue-tools';
 export const keyHash = (key) => createHash('sha256').update(String(key ?? '')).digest('hex');
-/** What `claude mcp add-json --scope user glue-tools` is given: this node, the script, and the panel's port, the
- *  login's id and its key in the environment. */
-export function toolboxEntry({ node, script, port, login, key, electron }) {
+/** What `claude mcp add-json --scope user glue-tools` is given: this node, the script, the login's id, and the path of
+ *  the login's toolbox file (0600, in Glue's folder), which holds the panel's port and the login's key. Neither is in
+ *  the registration: never on a command line or in `.claude.json`, and a new key or port reaches sessions already
+ *  running, since glue-tools reads the file at every call. */
+export function toolboxEntry({ node, script, file, login, electron }) {
   return { type: 'stdio', command: node, args: [script],
-           env: { GLUE_PORT: String(port), GLUE_LOGIN: String(login), GLUE_TOOLS_KEY: String(key), ...(electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}) } };
+           env: { GLUE_TOOLS_FILE: String(file), GLUE_LOGIN: String(login), ...(electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}) } };
 }
-/** Whether a login's config (`.claude.json`) already starts this toolbox: the same node, script and port, with a key
- *  whose hash Glue kept. Anything else (an upgrade moved node or the app, another port, a lost key) registers again. */
-export function toolboxCurrent(claudeJson, { node, script, port }, kept) {
+/** Whether a login's config (`.claude.json`) already starts this toolbox: the same node, script and toolbox file.
+ *  Anything else (an upgrade moved node or the app, another data folder, a registration that carried its key) registers
+ *  again. */
+export function toolboxCurrent(claudeJson, { node, script, file }) {
   const e = claudeJson?.mcpServers?.[TOOLBOX_NAME];
-  return Boolean(e && kept && e.command === node && Array.isArray(e.args) && e.args[0] === script && e.env?.GLUE_PORT === String(port)
-    && typeof e.env?.GLUE_TOOLS_KEY === 'string' && keyHash(e.env.GLUE_TOOLS_KEY) === kept);
+  return Boolean(e && e.command === node && Array.isArray(e.args) && e.args[0] === script && e.env?.GLUE_TOOLS_FILE === String(file)
+    && e.env?.GLUE_TOOLS_KEY === undefined);
+}
+/** Register `entry` in place of what is there. `claude mcp add-json` refuses a name already taken, so the old one is
+ *  removed first, and put back (`old`, as `.claude.json` had it) when the new one can't be added: a working toolbox is
+ *  never lost to a failed upgrade. `run(args)` runs claude with the login's config and gives `{ ok, error }`. */
+export async function registerToolbox({ run, entry, old }) {
+  await run(['mcp', 'remove', '--scope', 'user', TOOLBOX_NAME]); // none is fine
+  const r = await run(['mcp', 'add-json', '--scope', 'user', TOOLBOX_NAME, JSON.stringify(entry)]);
+  if (!r.ok && old && typeof old === 'object') await run(['mcp', 'add-json', '--scope', 'user', TOOLBOX_NAME, JSON.stringify(old)]);
+  return r;
 }
 /** Add the toolbox's allow rule to a login's settings once. True when it changed them. */
 export function allowToolbox(settings) {

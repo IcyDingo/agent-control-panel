@@ -42,3 +42,10 @@ test('a sorted plan keeps its phases; without phases there are no phase marks', 
   assert.deepEqual(SORT_SCHEMA.properties.items.items.required, ['text', 'note', 'phase']);
   assert.match(SORT_SYSTEM, /phases only when/i);
 });
+
+test('an empty phase title in a sort is dropped without moving later parts to the wrong phase', () => {
+  const r = readSort(answer({ title: 'Plan', notes: '', phases: ['Design', '', 'Launch'],
+    items: [{ text: 'a', note: '', phase: 0 }, { text: 'b', note: '', phase: 1 }, { text: 'c', note: '', phase: 2 }] }));
+  assert.deepEqual(r.value.phases, ['Design', 'Launch']);
+  assert.deepEqual(r.value.items.map((x) => [x.text, x.phase]), [['a', 0], ['b', 0], ['c', 1]], 'c stays in Launch; b, of the empty one, joins the one before');
+});

@@ -32,7 +32,7 @@ import { migrateFolders } from './migrate.mjs';
 import { createStore, countOnly, repoKey, slugId, PROVIDERS, OPENCODE } from './workspaces.mjs';
 import { createIssues, phaseNow } from './issues.mjs';
 import { createDrafts } from './drafts.mjs';
-import { goalFromTool, partsFromTool, toolboxEntry, toolboxCurrent, allowToolbox, keyHash, TOOLBOX_NAME, TOOLBOX_ALLOW } from './toolbox.mjs';
+import { goalFromTool, partsFromTool, toolboxEntry, toolboxCurrent, registerToolbox, allowToolbox, keyHash, TOOLBOX_NAME, TOOLBOX_ALLOW } from './toolbox.mjs';
 import { sanitizeGlue, mergeGlue } from './glue-prefs.mjs';
 import * as daemon from './daemon.mjs';
 import { terminalCommand } from './terminal.mjs';
@@ -2110,7 +2110,15 @@ const issueRoutes = {
 
 /** Where the toolbox keys are kept: login id → the hash of its key (the key itself is in that login's own Claude
  *  config, where Claude Code starts the toolbox with it). */
-const TOOLBOX_FILE = path.join(dataDir, 'toolbox.json');
+const TOOLBOX_FILE = path.join(dataDir, 'toolbox.json'), TOOLBOX_DIR = path.join(dataDir, 'toolbox');
+/** Write a file only its owner can read, in one step (its folder too). */
+function writePrivate(file, text) {
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, text, { mode: 0o600 });
+  fs.renameSync(tmp, file);
+  fs.chmodSync(file, 0o600);
+}
 function toolboxKeys() {
   try { const v = JSON.parse(small(TOOLBOX_FILE, 65536)); return v?.keys && typeof v.keys === 'object' ? v.keys : {}; } catch { return {}; }
 }
@@ -2128,20 +2136,32 @@ function phaseWords(i) {
   const cur = phaseNow(i), at = i.phases.findIndex((p) => p.id === cur);
   return cur ? ` · phase ${at + 1} of ${i.phases.length}: ${i.phases[at].title}` : ' · every phase done';
 }
-/** Where a proposal came from, as the workspace it lands in may see it: a repository sorted only into other
- *  workspaces is theirs, so neither its path nor its name is kept (and it never becomes the goal's folder). */
-const draftFrom = (cwd, ws) => (cwd && !othersOnly(cwd, ws) ? { folder: cwd, name: path.basename(cwd) } : { folder: null, name: '' });
+/** The session a toolbox call most likely came from: the login's live session in that folder, in that workspace, that
+ *  was heard from last (its tool call just reached Glue's hooks). Null when Glue doesn't know one. */
+const proposer = (cwd, ws, login) => (cwd ? [...sessions.values()]
+  .filter((s) => s.ws === ws && s.login === login && !isEnded(s) && (s.cwd === cwd || s.hereCwd === cwd))
+  .sort((a, b) => b.lastEventAt - a.lastEventAt)[0] ?? null : null);
+/** Where a proposal came from, as the workspace it lands in may see it: the folder, and the session's name as Glue shows
+ *  it (else the folder's). A repository sorted only into other workspaces is theirs, so neither its path nor a name is
+ *  kept (and it never becomes the goal's folder). */
+const draftFrom = (cwd, ws, login) => {
+  if (!cwd || othersOnly(cwd, ws)) return { folder: null, name: '', session: null };
+  const s = proposer(cwd, ws, login);
+  return { folder: cwd, name: s ? labelOf(s) : path.basename(cwd), session: s?.sessionId ?? null };
+};
+/** Who is on a part being worked on, as Glue names its session; '' when nobody it knows. */
+const partWorker = (ws, it) => { const s = it.state === 'working' && it.sessionId ? sessions.get(it.sessionId) : null; return s && s.ws === ws ? labelOf(s) : ''; };
 /** What each toolbox verb does, for a login's call placed in workspace `ws`, from folder `cwd`. Proposals are drafts. */
 const TOOLBOX = {
-  propose_goal(b, { ws, cwd }) {
+  propose_goal(b, { ws, cwd, login }) {
     const r = goalFromTool(b);
     if (!r.ok) return r;
-    drafts.add(ws, { kind: 'goal', from: draftFrom(cwd, ws), goal: r.goal });
+    drafts.add(ws, { kind: 'goal', from: draftFrom(cwd, ws, login), goal: r.goal });
     broadcast();
     const n = r.goal.items.length, ph = r.goal.phases?.length ?? 0;
     return { ok: true, text: `Proposed "${r.goal.title}" (${ph ? `${ph} phases, ` : ''}${n} part${n === 1 ? '' : 's'}). The owner sees it on Home in Glue, in ${wsView(ws).name}, and creates it with a click. It is not a goal until then.` };
   },
-  propose_parts(b, { ws, cwd }) {
+  propose_parts(b, { ws, cwd, login }) {
     const i = toolGoal(ws, b?.goal);
     if (!i) return { ok: false, error: 'There is no such goal here. list_goals shows them.' };
     const r = partsFromTool(b?.parts);
@@ -2151,7 +2171,7 @@ const TOOLBOX = {
       phase = i.phases.find((p) => p.title.toLowerCase() === String(b.phase).trim().toLowerCase())?.id ?? null;
       if (!phase) return { ok: false, error: i.phases.length ? `It has no phase called that. Its phases: ${i.phases.map((p) => p.title).join(', ')}.` : 'It has no phases.' };
     }
-    drafts.add(ws, { kind: 'parts', from: draftFrom(cwd, ws), issue: i.id, phase, parts: r.parts });
+    drafts.add(ws, { kind: 'parts', from: draftFrom(cwd, ws, login), issue: i.id, phase, parts: r.parts });
     broadcast();
     return { ok: true, text: `Proposed ${r.parts.length} part${r.parts.length === 1 ? '' : 's'} for "${i.title}". The owner adds them on that goal's page with a click. They are not parts until then.` };
   },
@@ -2159,14 +2179,14 @@ const TOOLBOX = {
     const list = issues.list(ws);
     if (!list.length) return { ok: true, text: `There are no goals in ${wsView(ws).name} yet.` };
     return { ok: true, text: [`Goals in ${wsView(ws).name}:`, ...list.map((i) => {
-      const done = i.items.filter((x) => x.state === 'done').length;
-      return `- ${i.title} (id ${i.id}): ${done} of ${i.items.length} parts done${phaseWords(i)}`;
+      const done = i.items.filter((x) => x.state === 'done').length, on = [...new Set(i.items.map((x) => partWorker(ws, x)).filter(Boolean))];
+      return `- ${i.title} (id ${i.id}): ${done} of ${i.items.length} parts done${phaseWords(i)}${on.length ? ` · being worked on by ${on.join(', ')}` : ''}`;
     })].join('\n') };
   },
   read_goal(b, { ws }) {
     const i = toolGoal(ws, b?.goal);
     if (!i) return { ok: false, error: 'There is no such goal here. list_goals shows them.' };
-    const part = (it) => `  [${partState(it)}] ${it.text}${it.note ? `\n      ${it.note.replace(/\n/g, '\n      ')}` : ''}`;
+    const part = (it) => `  [${partState(it)}${partWorker(ws, it) ? ` by ${partWorker(ws, it)}` : ''}] ${it.text}${it.note ? `\n      ${it.note.replace(/\n/g, '\n      ')}` : ''}`;
     const cur = phaseNow(i);
     const body = i.phases.length
       ? i.phases.flatMap((p, k) => {
@@ -2706,32 +2726,37 @@ function ensureGhHook(login) {
   if (r.ok && r.added) console.log(`added the GitHub-account hook to ${tilde(path.join(login.profile.dir, 'settings.json'))} (copy of the file before: ${r.backup})`);
   else if (!r.ok) console.error(`github account hook: ${r.error}`);
 }
-/** Glue's toolbox (glue-tools.mjs) in a Claude login whose sessions report here: registered at user scope with a key of
- *  its own (Glue keeps its hash), again whenever the registration no longer matches this node, script, port or a key
- *  Glue knows; and its allow rule in the login's settings, so its tools don't ask each time (none changes anything
- *  until the owner clicks on Home). Never by editing .claude.json by hand: Claude Code rewrites that file. */
+/** Glue's toolbox (glue-tools.mjs) in a Claude login whose sessions report here: registered at user scope, naming the
+ *  login's toolbox file (0600, in Glue's folder: this panel's port and the login's key, whose hash Glue checks calls
+ *  by), again whenever the registration no longer matches this node, script or file; and its allow rule in the login's
+ *  settings, so its tools don't ask each time (none changes anything until the owner clicks on Home). The key keeps
+ *  while its hash matches; a new key or port is only written to the file, which sessions already running read at
+ *  their next call. Never by editing .claude.json by hand: Claude Code rewrites that file. */
 const TOOLS_SCRIPT = fileURLToPath(new URL('./glue-tools.mjs', import.meta.url));
 const toolboxBusy = new Set();
 async function ensureToolbox(login) {
   if (!login?.info?.connected || toolboxBusy.has(login.id)) return;
   toolboxBusy.add(login.id);
   try {
-    const p = login.profile, node = path.isAbsolute(process.argv0) ? process.argv0 : process.execPath, want = { node, script: TOOLS_SCRIPT, port: PORT };
-    let cfg = null;
+    const p = login.profile, node = path.isAbsolute(process.argv0) ? process.argv0 : process.execPath;
+    const keyFile = path.join(TOOLBOX_DIR, `${safeSeg(login.id)}.json`), want = { node, script: TOOLS_SCRIPT, file: keyFile };
+    let had = null, cfg = null;
+    try { had = JSON.parse(small(keyFile, 4096)); } catch {}
     try { cfg = JSON.parse(fs.readFileSync(p.config, 'utf8')); } catch {}
-    if (!toolboxCurrent(cfg, want, toolboxKeys()[login.id])) {
-      const key = crypto.randomBytes(32).toString('hex');
-      const entry = toolboxEntry({ ...want, login: login.id, key, electron: Boolean(process.versions.electron) });
+    // The key: the file's while Glue knows its hash; else the one a registration made before the file carried (#133),
+    // so that registration still works if the new one can't be added; else a new one.
+    const known = (k) => typeof k === 'string' && k.length > 0 && keyHash(k) === toolboxKeys()[login.id];
+    const old = cfg?.mcpServers?.[TOOLBOX_NAME]?.env?.GLUE_TOOLS_KEY;
+    const kept = known(had?.key), key = kept ? had.key : known(old) ? old : crypto.randomBytes(32).toString('hex');
+    if (!kept || had.port !== PORT) {
+      writePrivate(keyFile, JSON.stringify({ port: PORT, key }));
+      if (!known(key)) writePrivate(TOOLBOX_FILE, JSON.stringify({ v: 1, keys: { ...toolboxKeys(), [login.id]: keyHash(key) } }));
+    }
+    if (!toolboxCurrent(cfg, want)) {
+      const entry = toolboxEntry({ ...want, login: login.id, electron: Boolean(process.versions.electron) });
       const run = (args) => new Promise((done) => execFile(claudePath() ?? 'claude', args, { env: envOf(login), timeout: 30_000 }, (err, out, errOut) => done({ ok: !err, error: String(errOut || err?.message || '').trim() })));
-      await run(['mcp', 'remove', '--scope', 'user', TOOLBOX_NAME]); // an old registration, if any; none is fine
-      const r = await run(['mcp', 'add-json', '--scope', 'user', TOOLBOX_NAME, JSON.stringify(entry)]);
+      const r = await registerToolbox({ run, entry, old: cfg?.mcpServers?.[TOOLBOX_NAME] ?? null });
       if (!r.ok) { console.error(`toolbox: could not register it in ${tilde(p.dir)}: ${r.error.slice(0, 300)}`); return; }
-      const keys = { ...toolboxKeys(), [login.id]: keyHash(key) };
-      const tmp = `${TOOLBOX_FILE}.${process.pid}.tmp`;
-      fs.mkdirSync(path.dirname(TOOLBOX_FILE), { recursive: true });
-      fs.writeFileSync(tmp, JSON.stringify({ v: 1, keys }), { mode: 0o600 });
-      fs.renameSync(tmp, TOOLBOX_FILE);
-      fs.chmodSync(TOOLBOX_FILE, 0o600);
       console.log(`registered Glue's toolbox in ${tilde(p.dir)}`);
     }
     const file = path.join(p.dir, 'settings.json');
@@ -2805,7 +2830,7 @@ function removeWorkspace(body) {
   if (!W.has(id)) return { ok: false, error: 'No such workspace.' };
   if ([...sessions.values()].some((s) => s.ws === id && isLive(s))) return { ok: false, error: `Sessions are still running in ${wsView(id).name}. End them first.` };
   const r = loginsChanged(store.removeWorkspace(id));
-  if (r.ok) { issues.dropWorkspace(id); rmQuiet(path.join(ISSUE_FILES, safeSeg(id)), { recursive: true }); } // its issues and their files go with it
+  if (r.ok) { issues.dropWorkspace(id); drafts.dropWorkspace(id); rmQuiet(path.join(ISSUE_FILES, safeSeg(id)), { recursive: true }); } // its issues and their files go with it
   return r;
 }
 /** The routes Settings changes workspaces' logins with: `{ ws, id }` each. */
@@ -4740,7 +4765,7 @@ async function handle(req, res) {
     const cwd = typeof body?.cwd === 'string' && path.isAbsolute(body.cwd) ? body.cwd : null;
     const ws = wsFor({ sessionId: '', cwd, login });
     if (!ws || !W.has(ws) || !store.usersOf(login).includes(ws)) return send(res, 200, { ok: false, error: 'No workspace in Glue uses this Claude login.' });
-    try { return send(res, 200, fn(body, { ws, cwd })); } catch (e) { return send(res, 200, { ok: false, error: String(e?.message ?? e) }); }
+    try { return send(res, 200, fn(body, { ws, cwd, login })); } catch (e) { return send(res, 200, { ok: false, error: String(e?.message ?? e) }); }
   }
 
   // A main agent's tools (glue-mcp.mjs) post here, with the key of their space. Not a browser: one with an Origin is

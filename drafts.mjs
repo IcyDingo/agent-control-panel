@@ -52,6 +52,12 @@ export function createDrafts({ file, now = Date.now } = {}) {
       save();
       return d;
     },
+    /** A workspace deleted: its drafts go with it. */
+    dropWorkspace(ws) {
+      if (!st[ws]) return;
+      delete st[ws];
+      save();
+    },
     /** Take one off without making it. */
     drop(ws, id) {
       return this.take(ws, id) ? { ok: true } : { ok: false, error: 'That proposal is gone.' };

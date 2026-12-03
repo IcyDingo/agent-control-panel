@@ -48,3 +48,13 @@ test('drafts survive a reload, and go after 7 days', () => {
   fs.writeFileSync(file, 'not json');
   assert.deepEqual(createDrafts({ file }).list('w'), [], 'a broken file is an empty list');
 });
+
+test('a deleted workspace\'s drafts go with it, and stay gone after a restart', () => {
+  const file = tmp();
+  const d = createDrafts({ file });
+  d.add('w1', goal('a')); d.add('w2', goal('b'));
+  d.dropWorkspace('w1');
+  assert.deepEqual(d.list('w1'), []);
+  assert.equal(d.list('w2').length, 1);
+  assert.deepEqual(createDrafts({ file }).list('w1'), []);
+});

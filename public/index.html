@@ -1035,7 +1035,7 @@ dialog.heat-dlg .h-heat { margin-bottom: 0; }
 .is-items { display: grid; grid-template-columns: minmax(0, 1fr); margin-top: 2px; padding-left: 20px; }
 .is-item { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 28px; padding: 0 2px 0 4px; border-radius: var(--r-1); font-size: 13px; }
 .is-item:hover { background: var(--hover); }
-.is-item.drop, .is-head.drop { box-shadow: inset 0 2px 0 var(--run); }
+.is-item.drop, .is-head.drop, .gp-phase.drop { box-shadow: inset 0 2px 0 var(--run); }
 .is-item.dragging, .is-head.dragging { opacity: .5; }
 .is-mark { flex: none; display: grid; place-items: center; width: 14px; height: 14px; padding: 0; border-radius: 50%; border: 1.5px solid var(--fg-faint); background: none; cursor: pointer; }
 .is-mark:hover { border-color: var(--fg-dim); }
@@ -5291,6 +5291,24 @@ function isKeyMove(e, list, id, move) {
   if (at < 0 || to < 0 || to > list.length) return;
   move(list[to]?.id ?? null);
 }
+/** A part dropped before another: moved there, and into that part's phase when it is in another one. */
+async function movePart(issue, item, before, target) {
+  const i = (snap.issues ?? []).find((x) => x.id === issue), it = i?.items.find((x) => x.id === item), to = i?.items.find((x) => x.id === target);
+  const r = await isApi('move', { issue, item, before });
+  if (r.ok && to && it && i.phases?.length && to.phase !== it.phase) await isApi('item/phase', { issue, item, phase: to.phase });
+}
+/** A phase's head takes a part dropped on it, of another phase: the part goes into that phase (an empty one too). */
+function phaseDrop(i, p) {
+  return {
+    ondragover: (e) => { if (isDrag?.item && isDrag.issue === i.id) { e.preventDefault(); e.currentTarget.classList.add('drop'); } },
+    ondragleave: (e) => e.currentTarget.classList.remove('drop'),
+    ondrop: (e) => {
+      e.preventDefault(); e.currentTarget.classList.remove('drop');
+      const d = isDrag; isDrag = null;
+      if (d?.item && d.issue === i.id && i.items.find((x) => x.id === d.item)?.phase !== p.id) isApi('item/phase', { issue: i.id, item: d.item, phase: p.id });
+    },
+  };
+}
 /** Drag to reorder: items within their issue, issues among issues. Dropped on itself, nothing happens. */
 function dragHandlers(what, beforeId) {
   return {
@@ -5303,7 +5321,7 @@ function dragHandlers(what, beforeId) {
       e.preventDefault(); e.currentTarget.classList.remove('drop');
       const d = isDrag; isDrag = null;
       if (!d || (d.item ?? d.issue) === beforeId) return;
-      if (d.item && what.item && d.issue === what.issue) isApi('move', { issue: d.issue, item: d.item, before: beforeId });
+      if (d.item && what.item && d.issue === what.issue) movePart(d.issue, d.item, beforeId, what.item);
       else if (!d.item && !what.item) isApi('move', { issue: d.issue, before: beforeId });
     },
   };
@@ -5386,7 +5404,8 @@ async function applyTidy(i) {
 /** The proposal, before → after: the to-do parts as they are (struck through when merged), what they become, and
  *  what moves to the goal's context. */
 function tidyPanel(i) {
-  const t = tidying, p = t.proposal, todo = i.items.filter((x) => x.state === 'todo');
+  // What was tidied: the to-do parts, of the current phase when the goal has phases (the proposal counts from them).
+  const t = tidying, p = t.proposal, cur = HB.phaseNow(i), todo = i.items.filter((x) => x.state === 'todo' && (!i.phases?.length || x.phase === cur));
   const merged = new Set(p.items.filter((x) => x.from.length > 1).flatMap((x) => x.from));
   return el('div', { class: 'gp-tidy', role: 'region', 'aria-label': 'Tidied parts' },
     el('div', { class: 'gp-tidy-cols' },
@@ -5538,7 +5557,7 @@ function phasedParts(i) {
     const shown = state !== 'done' || isDoneOpen.has(key), doneShown = isDoneOpen.has(key) || state === 'done';
     const toggle = () => { if (isDoneOpen.has(key)) isDoneOpen.delete(key); else isDoneOpen.add(key); saveIsOpen(); render(); };
     const renaming = isTyping?.kind === 'phase' && isTyping.issue === i.id && isTyping.item === p.id;
-    const head = el('div', { class: 'gp-phase', 'data-s': state },
+    const head = el('div', { class: 'gp-phase', 'data-s': state, ...phaseDrop(i, p) },
       renaming ? typingLine(isTyping, 'The phase') : state === 'done'
         ? el('button', { class: 'gp-phase-fold', type: 'button', 'aria-expanded': String(shown), onclick: toggle },
           el('span', { class: 'is-fold' + (shown ? ' open' : ''), 'aria-hidden': 'true', text: '›' }), el('b', { text: p.title }))
