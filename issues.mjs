@@ -397,7 +397,7 @@ export function createIssues({ file, now = Date.now } = {}) {
       const { i, it } = findItem(ws, issue, item);
       if (!i) return NOISSUE;
       if (!it) return NOITEM;
-      Object.assign(it, { state: 'working', launchId: str(String(launchId ?? ''), 64) || null, sessionId: null, branches: [], doneBy: null, pr: null, startedAt: now() });
+      Object.assign(it, { state: 'working', launchId: str(String(launchId ?? ''), 64) || null, sessionId: null, branches: [], doneBy: null, pr: null, startedAt: now(), recap: null });
       save();
       return OK;
     },

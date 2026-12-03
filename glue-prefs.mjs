@@ -25,7 +25,7 @@ const FOLDED_MAX = 50;       // names one patch may carry (the page's list, befo
 export const GLUE_DEFAULTS = Object.freeze({
   theme: 'dark',
   folded: Object.freeze(['finished']),
-  notify: Object.freeze({ requests: true, ci: true, watcher: true }),
+  notify: Object.freeze({ requests: true, ci: true, watcher: true, ready: true }),
   titleCount: true,
   agentDefaults: Object.freeze({ model: '', effort: '', mode: 'default', worktree: false, agent: 'claude', opencodeModel: '' }),
   overseerModel: 'opus', // what a new workspace's overseer answers with; one that exists keeps the model it has
@@ -56,7 +56,7 @@ const own = (o, k) => isObj(o) && Object.hasOwn(o, k);
 const SHAPE = {
   theme: oneOf(THEMES),
   folded: null, // a list of keys, below
-  notify: { requests: isBool, ci: isBool, watcher: isBool },
+  notify: { requests: isBool, ci: isBool, watcher: isBool, ready: isBool },
   titleCount: isBool,
   agentDefaults: { model: oneOf(AGENT_MODELS), effort: oneOf(AGENT_EFFORTS), mode: oneOf(AGENT_MODES), worktree: isBool,
                    agent: oneOf(AGENT_KINDS), opencodeModel: ocModel },
