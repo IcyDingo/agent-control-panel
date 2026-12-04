@@ -63,7 +63,12 @@ const NO_GLUE = 'Glue did not answer, so nothing was done. It may be restarting:
  * @param {Function} deps.write (line) => void: one JSON-RPC message out
  * @returns {{ handle: (line: string) => Promise<void> }}
  */
-export function createServer({ call, write }) {
+/**
+ * `helloTries`/`helloWaitMs`: a hello Glue refuses (or doesn't answer) is asked again, a few times, a moment apart. The
+ * tools a session is offered are fixed by the first answer, and Glue may write the key's slot a moment after the session
+ * started.
+ */
+export function createServer({ call, write, helloTries = 8, helloWaitMs = 750 }) {
   const send = (o) => write(JSON.stringify({ jsonrpc: '2.0', ...o }));
   const text = (t, isError = false) => ({ content: [{ type: 'text', text: String(t) }], ...(isError ? { isError: true } : {}) });
   let workers = false; // whether Glue said this main agent may start workers, when it said hello
@@ -77,7 +82,12 @@ export function createServer({ call, write }) {
     const reply = (result) => { if (m.id != null) send({ id: m.id, result }); };
     if (m.method === 'initialize') {
       // Its standing brief comes from Glue, which knows the space, the models and the limits.
-      const hello = await call('hello', {}).catch(() => null);
+      let hello = null;
+      for (let k = 0; k < Math.max(1, helloTries); k++) {
+        if (k) await new Promise((r) => setTimeout(r, helloWaitMs));
+        hello = await call('hello', {}).catch(() => null);
+        if (hello?.ok === true) break;
+      }
       workers = hello?.ok === true && hello.workers === true;
       goal = hello?.ok === true && hello.goal === true;
       return reply({ protocolVersion: typeof m.params?.protocolVersion === 'string' ? m.params.protocolVersion : '2025-06-18', capabilities: { tools: {} },

@@ -55,6 +55,14 @@ if (a[0] === 'auth') { console.log('{}'); process.exit(0); }
 if (a[0] === 'rm' || a[0] === 'stop') process.exit(0);
 if (a[0] === '--bg' && a.includes('--resume')) { console.log('backgrounded · ' + a[a.indexOf('--resume') + 1].slice(0, 8)); process.exit(0); }
 if (a[0] === '--bg') {
+  // As a real session does, an orchestrator's tools say hello to Glue while it is still starting, before the launch
+  // has come back: what Glue answers then is all the tools it is offered.
+  if (a.includes('--mcp-config')) {
+    const env = JSON.parse(fs.readFileSync(a[a.indexOf('--mcp-config') + 1], 'utf8')).mcpServers.glue.env;
+    let out = '';
+    try { out = require('child_process').execFileSync('curl', ['-s', '-X', 'POST', '-H', 'content-type: application/json', '-H', 'x-glue-agent: ' + env.GLUE_AGENT_KEY, '-d', '{}', 'http://127.0.0.1:' + env.GLUE_PORT + '/agent/hello'], { encoding: 'utf8', timeout: 10000 }); } catch (e) { out = 'curl failed'; }
+    fs.appendFileSync(${JSON.stringify(path.join(home, 'hello-at-launch.log'))}, out.replace(/\\n/g, ' ') + '\\n');
+  }
   // An orchestrator takes a while to start when the slow file says so.
   if (fs.existsSync(${JSON.stringify(path.join(home, 'slow-orch'))}) && String(a.at(-1)).startsWith('Run the goal')) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3000);
   let n = 0; try { n = Number(fs.readFileSync(${JSON.stringify(counter)}, 'utf8')) || 0; } catch {}
@@ -159,6 +167,10 @@ test('Run starts an orchestrator in the goal\'s space in place of its watcher, a
   assert.equal(a[a.indexOf('--model') + 1], 'opus');
   assert.match(a[a.indexOf('--disallowedTools') + 1], /^Edit,Write,NotebookEdit,/);
   assert.match(a[a.indexOf('--disallowedTools') + 1], /Bash\(gh pr merge:\*\)/, 'it cannot merge from its shell');
+  assert.match(a[a.indexOf('--disallowedTools') + 1], /(^|,)Agent(,|$)/, 'no subagent of its own does a part\'s work');
+  assert.match(a[a.indexOf('--disallowedTools') + 1], /Bash\(claude:\*\)/, 'and it starts no session of its own: only start_part');
+  const early = JSON.parse(fs.readFileSync(path.join(home, 'hello-at-launch.log'), 'utf8').trim().split('\n').at(-1)); // the watcher's came first
+  assert.equal(early.goal, true, 'its tools, saying hello while it starts, are told it is an orchestrator: ' + JSON.stringify(early));
   assert.match(a.at(-1), /^Run the goal "Signup"/);
   assert.match(a.at(-1), /write_recap/, 'it is told to recap the ready PRs it finds');
   assert.doesNotMatch(a[a.indexOf('--allowedTools') + 1], /Bash\(git/, 'git can write files (--output): not approved ahead');

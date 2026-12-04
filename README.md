@@ -618,7 +618,8 @@ and Glue's rules above still hold.
   `write_recap`, for the head it read. Glue refuses a recap of an older head. Then it's as above: one alert per PR,
   **Merge** on the part, and Glue merges only when the goal says so and the recap doesn't hold it.
 - **It never merges or edits.** File edits are taken away from it, `gh pr merge` and `git push` are denied, and it
-  can't start workers of its own or reach another goal, space or workspace. It can answer a part's agent
+  can't start workers, subagents (`Agent`) or sessions (`claude …`) of its own, or reach another goal, space or
+  workspace: a part starts only through `start_part`. It can answer a part's agent
   (`tell_worker`) or stop one on the wrong track (`interrupt_worker`). It can propose parts through Glue's toolbox,
   and you confirm them.
 - **You can see it.** The goal's line says what it does ("Orchestrator working · 2 at once"). On the goal's page a
