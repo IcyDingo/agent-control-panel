@@ -128,3 +128,20 @@ test('goal tools are offered only to an orchestrator, which gets no start_worker
   await w.ask({ id: 1, method: 'initialize', params: {} });
   assert.ok(!(await w.ask({ id: 2, method: 'tools/list' })).result.tools.some((t) => ['read_goal', 'start_part', 'write_recap'].includes(t.name)));
 });
+
+test('a hello Glue refuses is asked again a few times: a key written a moment late still gets its tools', async () => {
+  let n = 0;
+  const out = [], calls = [];
+  const s = createServer({ write: (line) => out.push(JSON.parse(line)), helloTries: 4, helloWaitMs: 5,
+    call: async (verb) => { calls.push(verb); if (verb !== 'hello') return null; n++; return n < 3 ? { ok: false, error: 'This key is no main agent\'s.' } : { ok: true, goal: true, workers: true, instructions: 'You run the goal.' }; } });
+  await s.handle(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }));
+  assert.equal(out.at(-1).result.instructions, 'You run the goal.');
+  await s.handle(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }));
+  assert.ok(out.at(-1).result.tools.some((t) => t.name === 'start_part'), 'the orchestrator\'s tools');
+  assert.equal(calls.filter((v) => v === 'hello').length, 3);
+  // One that keeps refusing is asked no more than that, and the tools it says hello with are the watcher's.
+  const o2 = [], c2 = [];
+  const s2 = createServer({ write: (line) => o2.push(JSON.parse(line)), helloTries: 4, helloWaitMs: 5, call: async (verb) => { c2.push(verb); return { ok: false, error: 'no' }; } });
+  await s2.handle(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }));
+  assert.equal(c2.length, 4);
+});

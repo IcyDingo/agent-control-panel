@@ -2469,7 +2469,8 @@ function keepRecap(wsId, i, it, pr, value) {
 // merge from its shell. It is retired when the run stops, ends or the goal goes; one that went down pauses the run.
 // Read-only gh only: git log/diff/show take --output=<file>, so they are not approved ahead (the owner is asked).
 const ORCH_ALLOWED = ['mcp__glue', 'Bash(gh pr view:*)', 'Bash(gh pr diff:*)', 'Bash(gh pr checks:*)'].join(',');
-const ORCH_FLAGS = (file) => ['--mcp-config', file, '--allowedTools', ORCH_ALLOWED, '--disallowedTools', 'Edit,Write,NotebookEdit,Bash(gh pr merge:*),Bash(git push:*)'];
+const ORCH_FLAGS = (file) => ['--mcp-config', file, '--allowedTools', ORCH_ALLOWED, '--disallowedTools', 'Edit,Write,NotebookEdit,Agent,Bash(gh pr merge:*),Bash(git push:*),Bash(claude:*)'];
+// No subagent (Agent) does a part's work, and no session (claude --bg) starts but through start_part.
 const ORCH_DOWN = 'the orchestrator stopped. Resume starts a new one';
 const ORCH_OFF = 'you turned its orchestrator off. Resume starts a new one';
 const ORCH_GONE_MS = Number(process.env.ACP_ORCH_GONE_MS ?? 60_000); // a slot's session missing from the board this long is gone
@@ -2576,7 +2577,7 @@ function nudgeOrch(g, s) {
 const orchGone = (m) => Boolean(m?.sessionId && !sessions.has(m.sessionId) && Date.now() - (orchMissing.get(m.sessionId) ?? Infinity) > ORCH_GONE_MS);
 /** The goal a key's orchestrator runs, or null (a watcher's key, or its goal is gone or moved to another space). */
 function orchGoal(at) {
-  const slot = store.mainOf(at.ws, at.space), i = slot?.goal ? issueIn(at.ws, slot.goal) : null;
+  const id = at.starting ? at.goal : store.mainOf(at.ws, at.space)?.goal, i = id ? issueIn(at.ws, id) : null;
   return i && i.space === at.space ? i : null;
 }
 const NOT_ORCH = "Only a goal's orchestrator has this tool, and its goal must still be there.";
@@ -2797,8 +2798,8 @@ const no = (error) => ({ ok: false, error });
 /** What a main agent is told when its tools start: its space, and (when it may start workers) the models its workers
  *  may get and how many. `workers` tells its tools whether to offer the worker tools at all. */
 function agentHello(at) {
-  const g = glue().mainAgents, workers = mayStart(store.mainOf(at.ws, at.space));
-  if (store.mainOf(at.ws, at.space)?.goal) {
+  const g = glue().mainAgents, workers = mayStart(at.starting ? { spawn: true } : store.mainOf(at.ws, at.space));
+  if (at.starting ? at.goal : store.mainOf(at.ws, at.space)?.goal) {
     const i = orchGoal(at);
     if (!i) return no('Your goal is gone, so these tools do nothing now.');
     return { ok: true, goal: true, workers: true, instructions: goalBrief({ goal: i.title, at: i.run.at, merge: i.run.merge, models: g.workerModels }) };
@@ -2951,7 +2952,10 @@ async function startMain(body, focus, ws, { goal = null, flags = MAIN_FLAGS } = 
   const space = body?.space ?? null, main = mainCheck(body, focus, space);
   if (main.error) return { ok: false, refused: true, error: main.error };
   const tools = mainConfig(focus, space);
-  const r = await launch({ ...body, model: main.model }, ws, { extra: flags(tools.file) });
+  // Its tools say hello while it starts, before the launch is back and its slot written: the key is known from now.
+  startingKeys.set(tools.keyHash, { ws: focus, space, goal: goal ?? null });
+  let r;
+  try { r = await launch({ ...body, model: main.model }, ws, { extra: flags(tools.file) }); } finally { startingKeys.delete(tools.keyHash); }
   if (!(r.ok && r.id)) { dropMainFile(tools.file); return r; }
   const was = store.mainOf(focus, space);
   dropMainFile(was);
@@ -2962,6 +2966,9 @@ async function startMain(body, focus, ws, { goal = null, flags = MAIN_FLAGS } = 
   broadcast();
   return r;
 }
+/** The keys of main agents being launched (hash → { ws, space, goal }): their hello is answered before their slot is
+ *  written. Nothing but hello: their tools act only once the slot is theirs. */
+const startingKeys = new Map();
 /** A main agent that no longer leads its space: out of the space, stopped if it runs, and off the board once it has
  *  stopped (`claude rm` keeps its conversation). Never removed when it runs in a linked worktree (another agent's, when
  *  its main checkout was not trusted): `claude rm` would take that worktree with it. */
@@ -5218,7 +5225,8 @@ async function handle(req, res) {
   // refused, as for hooks. The page's token opens nothing here, and this key opens nothing else.
   if (url.pathname.startsWith('/agent/')) {
     if (req.method !== 'POST' || req.headers.origin) return send(res, 403, { ok: false, error: 'agents only' });
-    const at = store.mainByKey(keyHashOf(req.headers['x-glue-agent']));
+    const hash = keyHashOf(req.headers['x-glue-agent']), early = url.pathname === '/agent/hello' ? startingKeys.get(hash) : null;
+    const at = store.mainByKey(hash) ?? (early ? { ws: early.ws, space: early.space, goal: early.goal, starting: true } : null);
     if (!at || !W.has(at.ws)) return send(res, 403, { ok: false, error: 'This key is no main agent\'s. Its space may have been deleted, or another main agent leads it now.' });
     const fn = Object.hasOwn(AGENT, url.pathname.slice(7)) ? AGENT[url.pathname.slice(7)] : null;
     if (!fn) return send(res, 404, { ok: false, error: 'Glue has no such tool.' });
