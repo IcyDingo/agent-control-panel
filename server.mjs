@@ -1908,16 +1908,21 @@ async function closeGoal(b, c) {
   broadcast();
   return { ok: true, ...r };
 }
-/** `{ id, delete? }`: close a space's agents, its main agent too; with `delete`, the space goes after. */
+/** `{ id, delete? }`: close a space's agents, its main agent too; with `delete`, the space goes after, unless an agent
+ *  had to be kept: it stays in the space (`deleted: false`), so it is not left in none. */
 async function closeSpace(b, c) {
   const id = String(b?.id ?? ''), sp = store.spacesOf(c.focus).find((x) => x.id === id);
   if (!sp) return { ok: false, error: 'That space is gone.' };
   for (const i of issues.list(c.focus)) if (i.space === id && i.run?.on) issues.setRun(c.focus, i.id, { on: false });
   await endMainIn(c.focus, id);
   const r = await closeAgents(agentsIn(c.focus, id).filter(listed));
-  if (b?.delete === true) { const d = deleteSpace({ id }, c); if (!d.ok) return d; }
+  let deleted;
+  if (b?.delete === true) {
+    deleted = r.kept.length === 0;
+    if (deleted) { const d = deleteSpace({ id }, c); if (!d.ok) return d; }
+  }
   broadcast();
-  return { ok: true, ...r };
+  return { ok: true, ...r, ...(deleted === undefined ? {} : { deleted }) };
 }
 
 const git = gitRunner({ env: baseEnv });
@@ -1950,6 +1955,7 @@ const mergedIn = (common) => { const slug = common ? slugOf(common, small) : nul
 const sizeOf = async (p) => { const r = await run('du', ['-sk', p], { env: baseEnv, timeout: 20_000 }); const kb = Number(r.stdout.split('\t')[0]); return Number.isFinite(kb) && kb > 0 ? kb * 1024 : null; };
 /** The focused workspace's repositories, each with its agent worktrees: which can go, and why each other one stays. */
 async function listWorktrees(b, c) {
+  await freshRosters();
   const repos = [];
   for (const { top, common } of reposHere(c.focus)) {
     const items = await unusedWorktrees({ git, top, inUse: inUseBy(c.focus), merged: mergedIn(common) });
@@ -1959,11 +1965,15 @@ async function listWorktrees(b, c) {
   }
   return { ok: true, repos };
 }
-/** `{ repo, paths }`: remove those of a repository's agent worktrees that can go, each checked again first. */
+/** Every Claude login's roster read now, so an agent that started moments ago is known to be in its worktree. */
+const freshRosters = () => Promise.all([...L.values()].map((login) => pollRoster(login).catch(() => null)));
+/** `{ repo, paths }`: remove those of a repository's agent worktrees that can go, each checked again first, with the
+ *  rosters read again. (`git worktree remove` also refuses one Claude Code has locked for a session starting in it.) */
 async function cleanWorktrees(b, c) {
   const want = typeof b?.repo === 'string' ? realPath(b.repo) : '', at = reposHere(c.focus).find((x) => x.top === want);
   if (!at) return { ok: false, error: 'That repository is not one of this workspace’s.' };
   const paths = Array.isArray(b?.paths) ? b.paths.filter((p) => typeof p === 'string').slice(0, 200) : [];
+  await freshRosters();
   let removed = 0;
   const kept = [];
   for (const p of paths) {

@@ -657,7 +657,7 @@ started, one in Terminal, the desktop app) can use it. Plan with an agent, then 
   agents** (on by default); the space it made for itself goes too once nothing is left in it. When another goal shares
   its space, only its parts' agents are its own.
 - A space's header has **Close all**, and its **Delete** closes the space's agents (its main agent too) before the
-  space goes.
+  space goes. When one had to be kept, the space stays with it in it.
 - Closing an agent stops it when it runs, then takes it off the board with `claude rm`. The conversation is kept.
   `claude rm` is never forced: an agent whose worktree has work not pushed stays, and Glue says why. An agent in a
   worktree another agent still works in is stopped but kept, since `claude rm` would take that worktree.

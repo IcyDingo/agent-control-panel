@@ -1886,7 +1886,7 @@ const HINT = {
   sub: 'It stops at its next tool call. Its session carries on without it.',
   ovclear: 'Clears this conversation with Glue.',
   spaceclose: 'Stops every agent in the space, its main agent too (turn it on again when you want it), and takes them off the board. Conversations are kept, and a worktree with work not pushed keeps its agent.',
-  spacedel: 'Deletes the space and closes its agents: stopped and off the board. Conversations are kept, and a worktree with work not pushed keeps its agent.',
+  spacedel: 'Closes the space\'s agents (stopped and off the board, conversations kept), then deletes the space. An agent whose worktree has work not pushed is kept, and the space stays with it.',
 };
 const SETTLED = {
   allow: 'Allowed from the panel', deny: 'Denied from the panel', answer: 'Answered from the panel',
@@ -2713,7 +2713,7 @@ function bulksOf(sec) {
       if (r.ok) closedSay(r); else toast(r.error || 'They were not closed.', true); } },
     sec.kind === 'space' && { key: `spacedel:${sec.space}`, text: 'Delete', armed: sec.list.length ? `Delete + close ${sec.list.length}` : 'Delete?', run: async () => {
       const r = sec.list.length ? await api('/api/space/close', { id: sec.space, delete: true }) : await api('/api/space/delete', { id: sec.space });
-      if (!r.ok) toast(r.error || 'The space was not deleted.', true); else if (sec.list.length) closedSay(r); } },
+      if (!r.ok) toast(r.error || 'The space was not deleted.', true); else if (sec.list.length) closedSay(r, r.deleted === false ? 'The space stays with them in it.' : ''); } },
   ].filter(Boolean);
 }
 const hintOf = (key) => HINT[key.split(':')[0]];
@@ -5340,9 +5340,9 @@ function goalAgentsOf(i) {
 }
 const agentsWord = (n) => `${n} agent${n === 1 ? '' : 's'}`;
 /** What closing agents did: how many closed, and each one that stayed with why. */
-function closedSay(r) {
+function closedSay(r, more = '') {
   const kept = r.kept ?? [];
-  toast(`Closed ${agentsWord(r.closed ?? 0)}.` + (kept.length ? ` Kept ${kept.length}: ${kept.slice(0, 3).map((k) => `${k.name} (${k.why})`).join('; ')}${kept.length > 3 ? '…' : ''}` : ' Conversations are kept.'), kept.length > 0);
+  toast(`Closed ${agentsWord(r.closed ?? 0)}.` + (kept.length ? ` Kept ${kept.length}: ${kept.slice(0, 3).map((k) => `${k.name} (${k.why})`).join('; ')}${kept.length > 3 ? '…' : ''}` : ' Conversations are kept.') + (more ? ` ${more}` : ''), kept.length > 0);
 }
 /** Start typing a line: a new issue, a new item of an issue, or editing a title or an item's text. */
 function startTyping(t, text = '') {

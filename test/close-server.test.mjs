@@ -36,7 +36,7 @@ const wt = (name, { push = false, dirty = false } = {}) => {
   const old = new Date(Date.now() - 3600_000); fs.utimesSync(p, old, old);
   return p;
 };
-const wtPushed = wt('pushed', { push: true }), wtDirty = wt('dirty', { push: true, dirty: true }), wtBusy = wt('busy', { push: true });
+const wtPushed = wt('pushed', { push: true }), wtDirty = wt('dirty', { push: true, dirty: true }), wtBusy = wt('busy', { push: true }), wtLate = wt('late', { push: true });
 
 fs.mkdirSync(path.join(home, '.claude', 'projects', 'p'), { recursive: true });
 fs.writeFileSync(path.join(home, '.claude', 'settings.json'), '{}');
@@ -150,7 +150,7 @@ test('Close agents on a goal stops its working agents and takes them off the boa
   assert.ok((await snapshot()).issues.some((x) => x.id === goal), 'the goal stays');
 });
 
-test('Delete space with its agents: they are closed, then the space goes', async () => {
+test('Delete space with its agents: they are closed; the space stays while one of them had to be kept', async () => {
   const sp = (await api('/api/space/create', { name: 'Spikes' })).id;
   const r = await api('/api/launch', { prompt: 'Spike.', cwd: repo, model: 'sonnet', mode: 'default', space: sp });
   setRoster((ro) => ro.push(job(r.id, 'Spike', repo)));
@@ -164,7 +164,17 @@ test('Delete space with its agents: they are closed, then the space goes', async
   assert.ok(did('stop', r.id) && did('rm', r.id));
   assert.deepEqual(c.kept, [{ name: 'Spike there', why: 'Billing works in its worktree too, so it was stopped but kept' }]);
   assert.ok(did('stop', r2.id) && !did('rm', r2.id), 'stopped, never rm');
-  assert.equal((await snapshot()).spaces.some((x) => x.id === sp), false);
+  assert.equal(c.deleted, false);
+  assert.ok((await snapshot()).spaces.some((x) => x.id === sp), 'kept with the agent it still holds');
+  assert.equal((await snapshot()).sessions.find((s) => s.sessionId === sidOf(r2.id))?.space, sp);
+  // Once nothing is kept, Delete takes the space.
+  const empty = (await api('/api/space/create', { name: 'Empty' })).id;
+  const r3 = await api('/api/launch', { prompt: 'Brief.', cwd: repo, model: 'sonnet', mode: 'default', space: empty });
+  setRoster((ro) => ro.push(job(r3.id, 'Brief', repo)));
+  assert.ok(await until(async () => (await snapshot()).sessions.find((s) => s.sessionId === sidOf(r3.id))?.space === empty));
+  const d = await api('/api/space/close', { id: empty, delete: true });
+  assert.deepEqual([d.ok, d.closed, d.deleted], [true, 1, true]);
+  assert.equal((await snapshot()).spaces.some((x) => x.id === empty), false);
 });
 
 test('Delete goal with its agents: the goal goes, and its own space once nothing is left in it', async () => {
@@ -198,7 +208,13 @@ test('unused worktrees: listed with why each stays, and only the safe ones remov
   assert.equal(by.pushed.go, true);
   assert.deepEqual([by.dirty.go, by.dirty.why], [false, '1 changed file']);
   assert.deepEqual([by.busy.go, by.busy.why], [false, 'Billing is in it']);
+  assert.equal(by.late.go, true);
+  // An agent starts in one after the list was read, before the poller has seen it: removing reads the rosters again.
+  const lateId = 'e0000099';
+  setRoster((ro) => ro.push(job(lateId, 'Late', wtLate)));
   const c = await api('/api/worktrees/clean', { repo: shop.repo, paths: shop.items.map((x) => x.path) });
+  assert.ok(c.kept.some((k) => k.name === 'late' && k.why === 'Late is in it'), JSON.stringify(c.kept));
+  assert.ok(fs.existsSync(wtLate));
   assert.equal(c.ok, true, JSON.stringify(c));
   assert.equal(c.removed, 1);
   assert.equal(fs.existsSync(wtPushed), false);
