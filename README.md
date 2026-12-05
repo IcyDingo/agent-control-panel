@@ -654,7 +654,8 @@ started, one in Terminal, the desktop app) can use it. Plan with an agent, then 
 
 - **Close agents…** in a goal's ⋯ menu closes its agents: its parts' agents and the agents in its space. Its run stops
   first, and its orchestrator retires, so nothing starts them again. **Delete…** on a goal offers **Also close its N
-  agents** (on by default); its own space goes too once nothing is left in it.
+  agents** (on by default); the space it made for itself goes too once nothing is left in it. When another goal shares
+  its space, only its parts' agents are its own.
 - A space's header has **Close all**, and its **Delete** closes the space's agents (its main agent too) before the
   space goes.
 - Closing an agent stops it when it runs, then takes it off the board with `claude rm`. The conversation is kept.
@@ -662,10 +663,12 @@ started, one in Terminal, the desktop app) can use it. Plan with an agent, then 
   worktree another agent still works in is stopped but kept, since `claude rm` would take that worktree.
 - **Worktrees** at the top of the rail lists the agent worktrees (under `.claude/worktrees`) of this workspace's
   repositories, with what each could free. One can go when no agent on the board is in it, it has no changes, and all
-  its commits are on a remote or its pull request was merged. One made in the last 15 minutes is left alone. Every
-  other one stays, with why ("2 changed files", "1 commit not pushed", "cart-agent is in it"). **Remove N** checks each
-  again, then runs `git worktree unlock` and `git worktree remove` (never `--force`). Your own worktrees elsewhere are
-  never touched.
+  its commits are on a remote or its pull request was merged after its last commit. Ignored files a build makes again
+  (`node_modules`, `dist`, `.venv`, …) don't count; any other ignored file (a `.env.local`, notes) keeps it, since
+  `git worktree remove` would delete it. A lock keeps it too, except Claude Code's own lock left by a session that has
+  ended. One made in the last 15 minutes is left alone. Every other one stays, with why ("2 changed files", "1 commit
+  not pushed", "cart-agent is in it"). **Remove N** checks each again, then runs `git worktree remove` (never
+  `--force`). Your own worktrees elsewhere are never touched.
 
 ## Wire the hooks (once)
 

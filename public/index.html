@@ -1820,7 +1820,7 @@ dialog.wt-dlg { width: min(720px, calc(100vw - 32px)); }
 <!-- The worktrees agents left behind in this workspace's repositories: which can go without losing anything. -->
 <dialog class="heat-dlg wt-dlg" id="wt-dlg" aria-labelledby="wt-title">
   <h2 id="wt-title">Unused worktrees</h2>
-  <p class="wt-lead">Folders agents worked in under .claude/worktrees. One can go when no agent is in it and all its work is pushed or merged. One with changes or commits not pushed always stays.</p>
+  <p class="wt-lead">Folders agents worked in under .claude/worktrees. One can go when no agent is in it and all its work is pushed or merged. One with changes, commits not pushed, ignored files a build doesn’t make again (like .env.local), or a lock always stays.</p>
   <div id="wt-body"></div>
   <button class="btn icon set-x" type="button" id="wt-close" aria-label="Close" title="Close (Esc)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
 </dialog>
@@ -1885,7 +1885,7 @@ const HINT = {
   clear: 'Removes these finished sessions from the list. Transcripts are kept, and a worktree with unsaved work keeps its session.',
   sub: 'It stops at its next tool call. Its session carries on without it.',
   ovclear: 'Clears this conversation with Glue.',
-  spaceclose: 'Stops every agent in the space and takes it off the board. Conversations are kept, and a worktree with work not pushed keeps its agent.',
+  spaceclose: 'Stops every agent in the space, its main agent too (turn it on again when you want it), and takes them off the board. Conversations are kept, and a worktree with work not pushed keeps its agent.',
   spacedel: 'Deletes the space and closes its agents: stopped and off the board. Conversations are kept, and a worktree with work not pushed keeps its agent.',
 };
 const SETTLED = {
@@ -5331,10 +5331,12 @@ async function isApi(route, body) {
   if (!r.ok) toast(r.error || 'That did not go through.', true);
   return r;
 }
-/** A goal's agents on the board: its parts' agents and the agents in its space, but the space's main agent. */
+/** A goal's agents on the board: its parts' agents, and the agents in its space (but the space's main agent) while no
+ *  other goal shares that space. As the server's goalAgents. */
 function goalAgentsOf(i) {
   const ids = new Set(i.items.map((it) => it.sessionId).filter(Boolean));
-  return (snap.sessions ?? []).filter((s) => s.role !== 'main' && (ids.has(s.sessionId) || (i.space && s.space === i.space)));
+  const sp = i.space && !(snap.issues ?? []).some((x) => x.id !== i.id && x.space === i.space) ? i.space : null;
+  return (snap.sessions ?? []).filter((s) => s.role !== 'main' && (ids.has(s.sessionId) || (sp && s.space === sp)));
 }
 const agentsWord = (n) => `${n} agent${n === 1 ? '' : 's'}`;
 /** What closing agents did: how many closed, and each one that stayed with why. */

@@ -1855,12 +1855,12 @@ async function closeAgent(s, { stopOnly = null } = {}) {
 }
 /** Another agent on the board, not being closed, that works in the worktree `s` is in: `claude rm` would take that
  *  worktree from under it. */
+const foldersOf = (s) => [s.ranCwd, s.hereCwd, s.cwd, s.rosterCwd].filter((d) => typeof d === 'string' && path.isAbsolute(d));
 function worktreeSharer(s, closing) {
-  const p = typeof s.cwd === 'string' ? gitPlace(s.cwd) : null;
-  if (!p?.worktree) return null;
-  const top = realPath(p.top);
-  const o = [...sessions.values()].find((x) => listed(x) && !closing.has(x.sessionId) && typeof x.cwd === 'string' && path.isAbsolute(x.cwd)
-    && (realPath(x.cwd) === top || realPath(x.cwd).startsWith(top + '/')));
+  const tops = new Set(foldersOf(s).map((d) => gitPlace(d)).filter((p) => p?.worktree).map((p) => realPath(p.top)));
+  if (!tops.size) return null;
+  const inside = (d) => { const r = realPath(d); return [...tops].some((t) => r === t || r.startsWith(t + '/')); };
+  const o = [...sessions.values()].find((x) => listed(x) && !closing.has(x.sessionId) && foldersOf(x).some(inside));
   return o ? (o.ws === s.ws ? labelOf(o) : 'An agent of another workspace') : null;
 }
 /** Close agents together: `{ closed, kept: [{ name, why }] }`. */
@@ -1878,17 +1878,20 @@ async function endMainIn(wsId, spaceId) {
   const slot = store.mainOf(wsId, spaceId);
   if (!slot) return;
   if (slot.goal) endOrch(wsId, slot.goal);
-  else if (slot.sessionId) await mainWatch({ space: spaceId, on: false }, { focus: wsId }).catch(() => null);
+  else if (slot.sessionId) await mainWatch({ space: spaceId, on: false }, { focus: wsId }).catch(() => null); // off until you turn it on again
 }
 const listed = (s) => !dismissed.has(s.sessionId);
-/** A goal's agents: its parts' agents, and the agents in its space (but the space's main agent). */
+/** Whether another goal uses goal `i`'s space too. */
+const spaceShared = (wsId, i) => Boolean(i.space) && issues.list(wsId).some((x) => x.id !== i.id && x.space === i.space);
+/** A goal's agents: its parts' agents, and the agents in its space (but the space's main agent) while no other goal
+ *  shares that space. */
 function goalAgents(wsId, i) {
-  const ids = new Set(i.items.map((it) => it.sessionId).filter(Boolean));
+  const ids = new Set(i.items.map((it) => it.sessionId).filter(Boolean)), sp = spaceShared(wsId, i) ? null : i.space;
   return [...sessions.values()].filter((s) => s.ws === wsId && listed(s) && store.roleOf(wsId, s.sessionId) !== 'main'
-    && (ids.has(s.sessionId) || (i.space && store.spaceOf(wsId, s.sessionId) === i.space)));
+    && (ids.has(s.sessionId) || (sp && store.spaceOf(wsId, s.sessionId) === sp)));
 }
 /** `{ issue, delete? }`: close a goal's agents (its run stops first, so nothing starts them again); with `delete`, the
- *  goal goes too, and its own space once nothing is left in it. */
+ *  goal goes too, and the space it made for itself once nothing is left in it (never a space it was only linked to). */
 async function closeGoal(b, c) {
   const i = issueIn(c.focus, b?.issue);
   if (!i) return ISSUE_GONE;
@@ -1898,7 +1901,7 @@ async function closeGoal(b, c) {
   if (b?.delete === true) {
     const d = issueRoutes.delete({ id: i.id }, c);
     if (!d.ok) return d;
-    const sp = i.space && store.spacesOf(c.focus).find((x) => x.id === i.space);
+    const sp = i.owns && i.space && store.spacesOf(c.focus).find((x) => x.id === i.space);
     const shared = issues.list(c.focus).some((x) => x.space === i.space);
     if (sp && !shared && !agentsIn(c.focus, sp.id).some(listed)) { await endMainIn(c.focus, sp.id); deleteSpace({ id: sp.id }, c); }
   }
@@ -1939,14 +1942,11 @@ function reposHere(wsId) {
 const inUseBy = (wsId) => (p) => {
   for (const s of sessions.values()) {
     if (!listed(s)) continue;
-    const d = s.ranCwd ?? s.hereCwd ?? s.cwd ?? s.rosterCwd;
-    if (typeof d !== 'string' || !path.isAbsolute(d)) continue;
-    const r = realPath(d);
-    if (r === p || r.startsWith(p + '/')) return s.ws === wsId ? labelOf(s) : 'an agent of another workspace';
+    if (foldersOf(s).some((d) => { const r = realPath(d); return r === p || r.startsWith(p + '/'); })) return s.ws === wsId ? labelOf(s) : 'an agent of another workspace';
   }
   return null;
 };
-const mergedIn = (common) => { const slug = common ? slugOf(common, small) : null; return (branch) => Boolean(slug) && github.mergedOf(slug).some((x) => x.branch === branch); };
+const mergedIn = (common) => { const slug = common ? slugOf(common, small) : null; return (branch) => (slug ? Math.max(0, ...github.mergedOf(slug).filter((x) => x.branch === branch).map((x) => x.mergedAt ?? 0)) || null : null); };
 const sizeOf = async (p) => { const r = await run('du', ['-sk', p], { env: baseEnv, timeout: 20_000 }); const kb = Number(r.stdout.split('\t')[0]); return Number.isFinite(kb) && kb > 0 ? kb * 1024 : null; };
 /** The focused workspace's repositories, each with its agent worktrees: which can go, and why each other one stays. */
 async function listWorktrees(b, c) {

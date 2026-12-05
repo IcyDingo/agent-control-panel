@@ -57,8 +57,12 @@ if (a[0] === 'agents') { process.stdout.write(fs.readFileSync(R, 'utf8')); proce
 fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ args: a }) + '\\n');
 const roster = () => JSON.parse(fs.readFileSync(R, 'utf8')), save = (r) => { const t = R + '.' + process.pid; fs.writeFileSync(t, JSON.stringify(r)); fs.renameSync(t, R); };
 if (a[0] === 'auth') { console.log('{}'); process.exit(0); }
-// Closes run side by side: each re-reads its own change and writes again when another call's write took it.
-const until = (done, apply) => { for (let i = 0; i < 50 && !done(roster()); i++) { const r = apply(roster()); save(r); } };
+// Closes run side by side: each change to the roster is made under a lock (a folder made atomically), so none is lost.
+const until = (done, apply) => {
+  const lock = R + '.lock', wait = new Int32Array(new SharedArrayBuffer(4));
+  for (let i = 0; ; i++) { try { fs.mkdirSync(lock); break; } catch { if (i > 2000) process.exit(3); Atomics.wait(wait, 0, 0, 5); } }
+  try { const r = roster(); if (!done(r)) save(apply(r)); } finally { fs.rmdirSync(lock); }
+};
 if (a[0] === 'stop') { until((r) => r.find((x) => x.id === a[1])?.pid == null, (r) => { const j = r.find((x) => x.id === a[1]); if (j) { j.state = 'done'; j.status = 'idle'; j.pid = null; } return r; }); process.exit(0); }
 if (a[0] === 'rm') {
   if (fs.existsSync(${JSON.stringify(refuseFile)}) && fs.readFileSync(${JSON.stringify(refuseFile)}, 'utf8').includes(a[1])) { process.stderr.write('Refusing to remove: its worktree has 2 commits not pushed\\n'); process.exit(1); }
@@ -108,7 +112,7 @@ const onBoard = async (id8) => (await snapshot()).sessions.some((s) => s.session
 const idOf = (n) => `e${String(n).padStart(7, '0')}`;
 after(async () => { try { alive.kill(); } catch {} if (server.exitCode === null && server.signalCode === null) await new Promise((r) => { server.once('exit', r); server.kill(); }); fs.rmSync(home, { recursive: true, force: true }); });
 
-let goal, A, B, gSpace;
+let goal, A, B, gSpace, otherGoal, loose;
 
 test('Close agents on a goal stops its working agents and takes them off the board; one rm refuses stays, with why', async () => {
   goal = (await api('/api/issue/import', { title: 'Signup', notes: '', items: [{ text: 'Form', note: '' }, { text: 'Emails', note: '' }] })).id;
@@ -126,16 +130,23 @@ test('Close agents on a goal stops its working agents and takes them off the boa
   const r3 = await api('/api/launch', { prompt: 'Bill.', cwd: wtBusy, model: 'sonnet', mode: 'default', space: other });
   setRoster((ro) => ro.push(job(r3.id, 'Billing', wtBusy)));
   assert.ok(await until(async () => { const g = (await snapshot()).issues.find((x) => x.id === goal); return g.items.every((x) => x.sessionId); }), 'both parts linked: ' + log.slice(-400));
+  // A second goal shares the space, and an agent that is no part of either works in it: it is not this goal's to close.
+  otherGoal = (await api('/api/issue/import', { title: 'Other', notes: '', items: [{ text: 'X', note: '' }] })).id;
+  assert.equal((await api('/api/issue/link', { issue: otherGoal, space: gSpace })).ok, true);
+  loose = await api('/api/launch', { prompt: 'Loose.', cwd: repo, model: 'sonnet', mode: 'default', space: gSpace });
+  setRoster((ro) => ro.push(job(loose.id, 'Loose', repo)));
+  assert.ok(await until(async () => (await snapshot()).sessions.find((s) => s.sessionId === sidOf(loose.id))?.space === gSpace));
   fs.writeFileSync(refuseFile, r2.id);
   const c = await api('/api/issue/close', { issue: goal });
   assert.equal(c.ok, true, JSON.stringify(c));
-  assert.equal(c.closed, 1);
+  assert.equal(c.closed, 1, JSON.stringify(c));
   assert.deepEqual(c.kept, [{ name: 'Emails', why: 'Refusing to remove: its worktree has 2 commits not pushed' }]);
   assert.ok(did('stop', r.id) && did('rm', r.id), 'the working one is stopped, then removed');
   assert.ok(did('stop', r2.id), 'one resting between turns is stopped too');
   assert.equal(await onBoard(r.id), false);
   assert.equal(await onBoard(r2.id), true, 'kept: rm refused');
   assert.equal(did('stop', r3.id), false, 'another space\'s agent is left alone');
+  assert.equal(did('stop', loose.id), false, 'a shared space\'s other agents are left alone');
   assert.ok((await snapshot()).issues.some((x) => x.id === goal), 'the goal stays');
 });
 
@@ -158,11 +169,24 @@ test('Delete space with its agents: they are closed, then the space goes', async
 
 test('Delete goal with its agents: the goal goes, and its own space once nothing is left in it', async () => {
   fs.rmSync(refuseFile);
+  assert.equal((await api('/api/issue/delete', { id: otherGoal })).ok, true); // the space is the goal's alone again
   const c = await api('/api/issue/close', { issue: goal, delete: true });
+  assert.ok(did('stop', loose.id) && did('rm', loose.id), 'now its space\'s agents are its own');
   assert.equal(c.ok, true, JSON.stringify(c));
   const s = await snapshot();
   assert.equal(s.issues.some((x) => x.id === goal), false);
   assert.equal(s.spaces.some((x) => x.id === gSpace), false, 'its own space, now empty');
+});
+
+test('Delete goal with its agents never deletes a space of yours it only used', async () => {
+  const mine = (await api('/api/space/create', { name: 'Mine' })).id;
+  const g = (await api('/api/issue/import', { title: 'Linked', notes: '', items: [{ text: 'Y', note: '' }] })).id;
+  assert.equal((await api('/api/issue/link', { issue: g, space: mine })).ok, true);
+  const c = await api('/api/issue/close', { issue: g, delete: true });
+  assert.equal(c.ok, true, JSON.stringify(c));
+  const s = await snapshot();
+  assert.equal(s.issues.some((x) => x.id === g), false);
+  assert.ok(s.spaces.some((x) => x.id === mine), 'your space stays');
 });
 
 test('unused worktrees: listed with why each stays, and only the safe ones removed', async () => {
