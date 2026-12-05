@@ -650,6 +650,23 @@ started, one in Terminal, the desktop app) can use it. Plan with an agent, then 
   `mcp__glue-tools` in that login's settings) and registers it again when node or Glue's folder moves; if that fails,
   the working registration is put back. A session started before the first install sees it from its next start.
 
+### Closing a goal's or a space's agents
+
+- **Close agents…** in a goal's ⋯ menu closes its agents: its parts' agents and the agents in its space. Its run stops
+  first, and its orchestrator retires, so nothing starts them again. **Delete…** on a goal offers **Also close its N
+  agents** (on by default); its own space goes too once nothing is left in it.
+- A space's header has **Close all**, and its **Delete** closes the space's agents (its main agent too) before the
+  space goes.
+- Closing an agent stops it when it runs, then takes it off the board with `claude rm`. The conversation is kept.
+  `claude rm` is never forced: an agent whose worktree has work not pushed stays, and Glue says why. An agent in a
+  worktree another agent still works in is stopped but kept, since `claude rm` would take that worktree.
+- **Worktrees** at the top of the rail lists the agent worktrees (under `.claude/worktrees`) of this workspace's
+  repositories, with what each could free. One can go when no agent on the board is in it, it has no changes, and all
+  its commits are on a remote or its pull request was merged. One made in the last 15 minutes is left alone. Every
+  other one stays, with why ("2 changed files", "1 commit not pushed", "cart-agent is in it"). **Remove N** checks each
+  again, then runs `git worktree unlock` and `git worktree remove` (never `--force`). Your own worktrees elsewhere are
+  never touched.
+
 ## Wire the hooks (once)
 
 Click **Turn on live updates** in Settings › Live updates (or in its banner), or merge `hooks.example.json` into your user settings

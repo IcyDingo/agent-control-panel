@@ -34,6 +34,7 @@ import { createStore, countOnly, repoKey, slugId, PROVIDERS, OPENCODE } from './
 import { createIssues, phaseNow } from './issues.mjs';
 import { toStart, prReady, mergeNow, waitLine } from './runner.mjs';
 import { createDrafts } from './drafts.mjs';
+import { gitRunner, unusedWorktrees, removeWorktree, real as realPath } from './worktrees.mjs';
 import { goalFromTool, partsFromTool, toolboxEntry, toolboxCurrent, registerToolbox, allowToolbox, keyHash, TOOLBOX_NAME, TOOLBOX_ALLOW } from './toolbox.mjs';
 import { sanitizeGlue, mergeGlue } from './glue-prefs.mjs';
 import * as daemon from './daemon.mjs';
@@ -1836,6 +1837,141 @@ const renameSpace = (body, ctx) => nudged(store.renameSpace(ctx.focus, String(bo
 const spaceGoal = (body, ctx) => nudged(store.setGoal(ctx.focus, String(body?.id ?? ''), body?.goal ?? ''));
 // A space that goes unlinks its issues: their next pick-up makes a new one.
 const deleteSpace = (body, ctx) => { const id = String(body?.id ?? ''), slot = store.mainOf(ctx.focus, id), r = nudged(store.deleteSpace(ctx.focus, id)); if (r.ok) { dropMainFile(slot); issues.unlinkSpace(ctx.focus, id); } return r; };
+// ---------------------------------------------------------------- closing agents, and the worktrees they leave
+
+/** Close one agent: stopped when it is up, then taken off the board (`claude rm`, never forced, which keeps the
+ *  conversation and refuses when its worktree has work not pushed). `{ ok }`, or `{ ok: false, why }`: it stays. */
+async function closeAgent(s, { stopOnly = null } = {}) {
+  if (isUp(s)) {
+    const r = await endSession(s).catch((e) => ({ ok: false, error: String(e?.message ?? e) }));
+    if (!r.ok) return { ok: false, why: r.error };
+    const login = loginOfS(s);
+    for (let i = 0; i < 24 && isUp(s); i++) { await pause(500); if (login) await pollRoster(login).catch(() => null); }
+    if (isUp(s)) return { ok: false, why: 'It did not stop in time. Try again in a moment.' };
+  }
+  if (stopOnly) return { ok: false, why: stopOnly };
+  const r = await remove({ sessionId: s.sessionId }).catch((e) => ({ ok: false, error: String(e?.message ?? e) }));
+  return r.ok ? { ok: true } : { ok: false, why: r.error };
+}
+/** Another agent on the board, not being closed, that works in the worktree `s` is in: `claude rm` would take that
+ *  worktree from under it. */
+function worktreeSharer(s, closing) {
+  const p = typeof s.cwd === 'string' ? gitPlace(s.cwd) : null;
+  if (!p?.worktree) return null;
+  const top = realPath(p.top);
+  const o = [...sessions.values()].find((x) => listed(x) && !closing.has(x.sessionId) && typeof x.cwd === 'string' && path.isAbsolute(x.cwd)
+    && (realPath(x.cwd) === top || realPath(x.cwd).startsWith(top + '/')));
+  return o ? (o.ws === s.ws ? labelOf(o) : 'An agent of another workspace') : null;
+}
+/** Close agents together: `{ closed, kept: [{ name, why }] }`. */
+async function closeAgents(list) {
+  const closing = new Set(list.map((s) => s.sessionId));
+  const done = await Promise.all(list.map(async (s) => {
+    const by = worktreeSharer(s, closing);
+    return { s, r: await closeAgent(s, { stopOnly: by && `${by} works in its worktree too, so it was stopped but kept` }) };
+  }));
+  broadcast();
+  return { closed: done.filter((d) => d.r.ok).length, kept: done.filter((d) => !d.r.ok).map((d) => ({ name: labelOf(d.s), why: d.r.why || 'It could not be closed.' })) };
+}
+/** A space's main agent ended: a goal's orchestrator retired, a watcher turned off. */
+async function endMainIn(wsId, spaceId) {
+  const slot = store.mainOf(wsId, spaceId);
+  if (!slot) return;
+  if (slot.goal) endOrch(wsId, slot.goal);
+  else if (slot.sessionId) await mainWatch({ space: spaceId, on: false }, { focus: wsId }).catch(() => null);
+}
+const listed = (s) => !dismissed.has(s.sessionId);
+/** A goal's agents: its parts' agents, and the agents in its space (but the space's main agent). */
+function goalAgents(wsId, i) {
+  const ids = new Set(i.items.map((it) => it.sessionId).filter(Boolean));
+  return [...sessions.values()].filter((s) => s.ws === wsId && listed(s) && store.roleOf(wsId, s.sessionId) !== 'main'
+    && (ids.has(s.sessionId) || (i.space && store.spaceOf(wsId, s.sessionId) === i.space)));
+}
+/** `{ issue, delete? }`: close a goal's agents (its run stops first, so nothing starts them again); with `delete`, the
+ *  goal goes too, and its own space once nothing is left in it. */
+async function closeGoal(b, c) {
+  const i = issueIn(c.focus, b?.issue);
+  if (!i) return ISSUE_GONE;
+  if (i.run?.on) issues.setRun(c.focus, i.id, { on: false });
+  endOrch(c.focus, i.id);
+  const r = await closeAgents(goalAgents(c.focus, i));
+  if (b?.delete === true) {
+    const d = issueRoutes.delete({ id: i.id }, c);
+    if (!d.ok) return d;
+    const sp = i.space && store.spacesOf(c.focus).find((x) => x.id === i.space);
+    const shared = issues.list(c.focus).some((x) => x.space === i.space);
+    if (sp && !shared && !agentsIn(c.focus, sp.id).some(listed)) { await endMainIn(c.focus, sp.id); deleteSpace({ id: sp.id }, c); }
+  }
+  broadcast();
+  return { ok: true, ...r };
+}
+/** `{ id, delete? }`: close a space's agents, its main agent too; with `delete`, the space goes after. */
+async function closeSpace(b, c) {
+  const id = String(b?.id ?? ''), sp = store.spacesOf(c.focus).find((x) => x.id === id);
+  if (!sp) return { ok: false, error: 'That space is gone.' };
+  for (const i of issues.list(c.focus)) if (i.space === id && i.run?.on) issues.setRun(c.focus, i.id, { on: false });
+  await endMainIn(c.focus, id);
+  const r = await closeAgents(agentsIn(c.focus, id).filter(listed));
+  if (b?.delete === true) { const d = deleteSpace({ id }, c); if (!d.ok) return d; }
+  broadcast();
+  return { ok: true, ...r };
+}
+
+const git = gitRunner({ env: baseEnv });
+/** The main checkouts of the repositories the focused workspace works in: where its agents are, and its goals'
+ *  folders. Never one that only other workspaces hold. */
+function reposHere(wsId) {
+  const dirs = new Set();
+  for (const s of sessions.values()) if (s.ws === wsId) dirs.add(s.ranCwd ?? s.hereCwd ?? s.cwd);
+  for (const i of issues.list(wsId)) dirs.add(i.folder);
+  const tops = new Map();
+  for (const d of dirs) {
+    if (typeof d !== 'string' || !path.isAbsolute(d) || d === os.homedir()) continue;
+    const p = gitPlace(d);
+    if (!p?.repo || othersOnly(p.repo, wsId)) continue;
+    const top = realPath(p.repo);
+    if (!tops.has(top)) tops.set(top, { top, common: p.common });
+  }
+  return [...tops.values()];
+}
+/** Who is in a worktree (its real path): an agent on the board whose folder is in it. Another workspace's agent is
+ *  not named. */
+const inUseBy = (wsId) => (p) => {
+  for (const s of sessions.values()) {
+    if (!listed(s)) continue;
+    const d = s.ranCwd ?? s.hereCwd ?? s.cwd ?? s.rosterCwd;
+    if (typeof d !== 'string' || !path.isAbsolute(d)) continue;
+    const r = realPath(d);
+    if (r === p || r.startsWith(p + '/')) return s.ws === wsId ? labelOf(s) : 'an agent of another workspace';
+  }
+  return null;
+};
+const mergedIn = (common) => { const slug = common ? slugOf(common, small) : null; return (branch) => Boolean(slug) && github.mergedOf(slug).some((x) => x.branch === branch); };
+const sizeOf = async (p) => { const r = await run('du', ['-sk', p], { env: baseEnv, timeout: 20_000 }); const kb = Number(r.stdout.split('\t')[0]); return Number.isFinite(kb) && kb > 0 ? kb * 1024 : null; };
+/** The focused workspace's repositories, each with its agent worktrees: which can go, and why each other one stays. */
+async function listWorktrees(b, c) {
+  const repos = [];
+  for (const { top, common } of reposHere(c.focus)) {
+    const items = await unusedWorktrees({ git, top, inUse: inUseBy(c.focus), merged: mergedIn(common) });
+    if (!items.length) continue;
+    await Promise.all(items.map(async (w) => { w.size = w.go ? await sizeOf(w.path) : null; }));
+    repos.push({ repo: top, label: path.basename(top), items: items.map((w) => ({ name: path.basename(w.path), path: w.path, branch: w.branch, go: w.go, why: w.why, size: w.size })) });
+  }
+  return { ok: true, repos };
+}
+/** `{ repo, paths }`: remove those of a repository's agent worktrees that can go, each checked again first. */
+async function cleanWorktrees(b, c) {
+  const want = typeof b?.repo === 'string' ? realPath(b.repo) : '', at = reposHere(c.focus).find((x) => x.top === want);
+  if (!at) return { ok: false, error: 'That repository is not one of this workspace’s.' };
+  const paths = Array.isArray(b?.paths) ? b.paths.filter((p) => typeof p === 'string').slice(0, 200) : [];
+  let removed = 0;
+  const kept = [];
+  for (const p of paths) {
+    const r = await removeWorktree({ git, top: at.top, path: p, inUse: inUseBy(c.focus), merged: mergedIn(at.common) });
+    if (r.ok) removed++; else kept.push({ name: path.basename(p), why: r.error.replace(/^kept: /, '') });
+  }
+  return { ok: true, removed, kept };
+}
 /** `{ sessionId, space }`: put a session of this workspace in one of its spaces; null takes it out. */
 function moveToSpace(body, ctx) {
   const s = sessions.get(String(body?.sessionId ?? ''));
@@ -5437,7 +5573,8 @@ async function handle(req, res) {
                       '/api/folders': listFolders, '/api/folder': folderInfo, '/api/pick-folder': pickFolder,
                       '/api/workspace/focus': focusWorkspace, '/api/workspace/assign': assignRepo, '/api/workspace/update': updateWorkspace, '/api/workspace/github': setWorkspaceGithub,
                       '/api/workspace/reorder': reorderWorkspaces, '/api/settings/assign': settingsAssign,
-                      '/api/space/create': createSpace, '/api/space/rename': renameSpace, '/api/space/delete': deleteSpace, '/api/space/move': moveToSpace, '/api/space/goal': spaceGoal,
+                      '/api/space/create': createSpace, '/api/space/rename': renameSpace, '/api/space/delete': deleteSpace, '/api/space/close': closeSpace, '/api/issue/close': closeGoal,
+                      '/api/worktrees': listWorktrees, '/api/worktrees/clean': cleanWorktrees, '/api/space/move': moveToSpace, '/api/space/goal': spaceGoal,
                       ...Object.fromEntries(Object.entries(issueRoutes).map(([k, fn]) => [`/api/issue/${k}`, fn])),
                       // Any workspace's, from Settings' picker. The page routes (/api/watcher/enabled, /api/overseer/model)
                       // stay on the page's own workspace.

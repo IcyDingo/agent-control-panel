@@ -988,6 +988,21 @@ dialog.heat-dlg { width: min(1000px, calc(100vw - 32px)); max-height: calc(100vh
 dialog.heat-dlg::backdrop { background: rgba(0, 0, 0, .45); }
 dialog.heat-dlg h2 { margin: 0 40px 18px 0; font-size: 16px; font-weight: 600; }
 dialog.heat-dlg .h-heat { margin-bottom: 0; }
+.wt-btn { flex: none; height: 26px; padding: 0 8px; border: 0; border-radius: var(--r-1); background: none; color: var(--fg-dim); font: 500 11.5px var(--sans, inherit); cursor: pointer; }
+.wt-btn:hover { background: var(--fill); color: var(--fg); }
+body.rail-slim .wt-btn { display: none; }
+dialog.wt-dlg { width: min(720px, calc(100vw - 32px)); }
+.wt-lead { margin: -8px 0 14px; color: var(--fg-dim); font-size: 12.5px; line-height: 1.5; }
+.wt-repo + .wt-repo { margin-top: 18px; }
+.wt-head { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; font-size: 13px; font-weight: 600; }
+.wt-head .wt-n { font: 500 11.5px var(--mono); color: var(--fg-dim); }
+.wt-head .grow { flex: 1; }
+.wt-row { display: flex; gap: 12px; padding: 3px 0; font: 12px var(--mono); color: var(--fg-dim); }
+.wt-row[data-go] { color: var(--fg); }
+.wt-row .wt-why { margin-left: auto; white-space: nowrap; }
+.wt-more { margin-top: 4px; font-size: 12px; color: var(--fg-dim); }
+.wt-more > summary { cursor: pointer; }
+.is-confirm-opt { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; }
 .gh-wrap { position: relative; }
 .gh-btn { height: 30px; padding: 0 12px 0 10px; gap: 7px; font-size: 12.5px; color: var(--fg-dim); }
 .gh-btn svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
@@ -1598,7 +1613,7 @@ dialog.heat-dlg .h-heat { margin-bottom: 0; }
 </div>
 <main class="stage">
   <nav class="board" id="board" aria-label="Sessions">
-    <div class="rail-head" id="rail-head"><span class="rail-title">Sessions</span><button class="rail-btn" type="button" id="rail-btn" aria-controls="board" aria-expanded="true" aria-label="Collapse the sessions"></button></div>
+    <div class="rail-head" id="rail-head"><span class="rail-title">Sessions</span><button class="wt-btn" type="button" id="wt-btn" aria-haspopup="dialog" title="Worktrees no agent uses, and which can go">Worktrees</button><button class="rail-btn" type="button" id="rail-btn" aria-controls="board" aria-expanded="true" aria-label="Collapse the sessions"></button></div>
   </nav>
   <div class="r-grip" id="r-grip" role="separator" aria-orientation="vertical" aria-label="Queue width" tabindex="0" title="Drag to resize. Double-click for the default width."></div>
   <!-- With no session open: the overseer, one chat that knows every session and proposes what to do, with what GitHub
@@ -1802,6 +1817,13 @@ dialog.heat-dlg .h-heat { margin-bottom: 0; }
   <section class="h-heat" id="h-heat" aria-label="Agent work this year"></section>
   <button class="btn icon set-x" type="button" id="heat-close" aria-label="Close" title="Close (Esc)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
 </dialog>
+<!-- The worktrees agents left behind in this workspace's repositories: which can go without losing anything. -->
+<dialog class="heat-dlg wt-dlg" id="wt-dlg" aria-labelledby="wt-title">
+  <h2 id="wt-title">Unused worktrees</h2>
+  <p class="wt-lead">Folders agents worked in under .claude/worktrees. One can go when no agent is in it and all its work is pushed or merged. One with changes or commits not pushed always stays.</p>
+  <div id="wt-body"></div>
+  <button class="btn icon set-x" type="button" id="wt-close" aria-label="Close" title="Close (Esc)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+</dialog>
 <dialog class="settings" id="settings" aria-labelledby="set-title">
   <div class="set-shell">
     <nav class="set-nav">
@@ -1863,7 +1885,8 @@ const HINT = {
   clear: 'Removes these finished sessions from the list. Transcripts are kept, and a worktree with unsaved work keeps its session.',
   sub: 'It stops at its next tool call. Its session carries on without it.',
   ovclear: 'Clears this conversation with Glue.',
-  spacedel: 'Deletes the space. Its agents go back to their repositories.',
+  spaceclose: 'Stops every agent in the space and takes it off the board. Conversations are kept, and a worktree with work not pushed keeps its agent.',
+  spacedel: 'Deletes the space and closes its agents: stopped and off the board. Conversations are kept, and a worktree with work not pushed keeps its agent.',
 };
 const SETTLED = {
   allow: 'Allowed from the panel', deny: 'Denied from the panel', answer: 'Answered from the panel',
@@ -2685,9 +2708,12 @@ function bulksOf(sec) {
       return { key: `clear:${sec.key}`, text: 'Clear', armed: `Clear ${done.length} finished`,
                run: () => bulk(done, doRemove, (n) => `Cleared ${sessions(n)}. Transcripts are kept.`) };
     })(),
-    sec.kind === 'space' && { key: `spacedel:${sec.space}`, text: 'Delete', armed: 'Delete?', run: async () => {
-      const r = await api('/api/space/delete', { id: sec.space });
-      if (!r.ok) toast(r.error || 'The space was not deleted.', true); } },
+    sec.kind === 'space' && sec.list.length > 0 && { key: `spaceclose:${sec.space}`, text: 'Close all', armed: `Close ${sec.list.length}`, run: async () => {
+      const r = await api('/api/space/close', { id: sec.space });
+      if (r.ok) closedSay(r); else toast(r.error || 'They were not closed.', true); } },
+    sec.kind === 'space' && { key: `spacedel:${sec.space}`, text: 'Delete', armed: sec.list.length ? `Delete + close ${sec.list.length}` : 'Delete?', run: async () => {
+      const r = sec.list.length ? await api('/api/space/close', { id: sec.space, delete: true }) : await api('/api/space/delete', { id: sec.space });
+      if (!r.ok) toast(r.error || 'The space was not deleted.', true); else if (sec.list.length) closedSay(r); } },
   ].filter(Boolean);
 }
 const hintOf = (key) => HINT[key.split(':')[0]];
@@ -4009,6 +4035,38 @@ function renderHeatBtn() {
 }
 $('heat-btn').onclick = () => { const d = $('heat-dlg'); $('h-heat')._sig = null; d.showModal(); renderHeat(); };
 $('heat-close').onclick = () => $('heat-dlg').close();
+// Unused worktrees: read when opened (git looks at each one), removed per repository after you see the list.
+let wtList = null, wtBusy = null;
+const wtSize = (b) => (b == null ? '' : b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : b >= 1e6 ? `${Math.round(b / 1e6)} MB` : `${Math.max(1, Math.round(b / 1e3))} KB`);
+async function loadWorktrees() {
+  const r = await api('/api/worktrees', {});
+  wtList = r.ok ? r.repos : { error: r.error || 'Could not read them.' };
+  renderWorktrees();
+}
+function renderWorktrees() {
+  const body = $('wt-body');
+  if (!wtList) return body.replaceChildren(el('p', { class: 'wt-lead', text: 'Looking at each worktree…' }));
+  if (wtList.error) return body.replaceChildren(el('p', { class: 'err', text: wtList.error }));
+  if (!wtList.length) return body.replaceChildren(el('p', { class: 'wt-lead', text: 'No agent worktrees in this workspace’s repositories.' }));
+  body.replaceChildren(...wtList.map((repo) => {
+    const go = repo.items.filter((w) => w.go), stay = repo.items.filter((w) => !w.go), size = go.reduce((n, w) => n + (w.size ?? 0), 0);
+    const row = (w) => el('div', { class: 'wt-row', 'data-go': w.go ? '' : null }, el('span', { text: w.name }), el('span', { class: 'wt-why', text: w.go ? wtSize(w.size) : `kept: ${w.why}` }));
+    return el('section', { class: 'wt-repo' },
+      el('div', { class: 'wt-head' }, el('span', { text: repo.label }), el('span', { class: 'wt-n', text: `${go.length} can go${size ? ` · ${wtSize(size)}` : ''} · ${stay.length} stay` }), el('span', { class: 'grow' }),
+        go.length ? el('button', { class: 'btn small danger', type: 'button', disabled: wtBusy != null, text: wtBusy === repo.repo ? 'Removing…' : `Remove ${go.length}`, onclick: async () => {
+          wtBusy = repo.repo; renderWorktrees();
+          const r = await api('/api/worktrees/clean', { repo: repo.repo, paths: go.map((w) => w.path) });
+          wtBusy = null;
+          if (!r.ok) toast(r.error || 'They were not removed.', true);
+          else toast(`Removed ${r.removed} worktree${r.removed === 1 ? '' : 's'}.` + (r.kept?.length ? ` Kept ${r.kept.length}: ${r.kept.slice(0, 3).map((k) => `${k.name} (${k.why})`).join('; ')}` : ''), Boolean(r.kept?.length));
+          await loadWorktrees();
+        } }) : null),
+      ...go.map(row),
+      stay.length ? el('details', { class: 'wt-more' }, el('summary', { text: `${stay.length} that stay` }), ...stay.map(row)) : null);
+  }));
+}
+$('wt-btn').onclick = () => { wtList = null; renderWorktrees(); $('wt-dlg').showModal(); loadWorktrees(); };
+$('wt-close').onclick = () => $('wt-dlg').close();
 // A click on the dimmed page around it closes it too.
 $('heat-dlg').addEventListener('click', (e) => { if (e.target === e.currentTarget) { const r = e.currentTarget.getBoundingClientRect(); if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) e.currentTarget.close(); } });
 
@@ -5251,6 +5309,8 @@ const isDrafts = new Map();   // what was typed in each line, kept across redraw
 let isSpacePick = null;       // the issue whose "Use space…" picker is open
 let isDrag = null;            // what is being dragged: { issue, item? }
 let isDeleting = null;        // the issue whose Delete waits for its confirm
+let isDelClose = true;        // that Delete closes the goal's agents too
+let isClosing = null, isCloseBusy = null; // the issue whose Close agents waits for its confirm, and the one closing
 const typingKey = (t) => (t ? [t.kind, t.issue ?? '', t.item ?? ''].join(':') : ''); // a phase's title: kind 'phase', its id as `item`
 /** The right-hand column is there while GitHub's panel or Issues' is. */
 const syncSideCol = () => { $('side-col').hidden = $('gh-pop').hidden && $('is-pop').hidden; };
@@ -5270,6 +5330,17 @@ async function isApi(route, body) {
   const r = await api(`/api/issue/${route}`, body);
   if (!r.ok) toast(r.error || 'That did not go through.', true);
   return r;
+}
+/** A goal's agents on the board: its parts' agents and the agents in its space, but the space's main agent. */
+function goalAgentsOf(i) {
+  const ids = new Set(i.items.map((it) => it.sessionId).filter(Boolean));
+  return (snap.sessions ?? []).filter((s) => s.role !== 'main' && (ids.has(s.sessionId) || (i.space && s.space === i.space)));
+}
+const agentsWord = (n) => `${n} agent${n === 1 ? '' : 's'}`;
+/** What closing agents did: how many closed, and each one that stayed with why. */
+function closedSay(r) {
+  const kept = r.kept ?? [];
+  toast(`Closed ${agentsWord(r.closed ?? 0)}.` + (kept.length ? ` Kept ${kept.length}: ${kept.slice(0, 3).map((k) => `${k.name} (${k.why})`).join('; ')}${kept.length > 3 ? '…' : ''}` : ' Conversations are kept.'), kept.length > 0);
 }
 /** Start typing a line: a new issue, a new item of an issue, or editing a title or an item's text. */
 function startTyping(t, text = '') {
@@ -5577,7 +5648,7 @@ function renderGoalPage() {
   const tidy = tidying?.issue === i.id ? tidying : null, todoN = i.items.filter(inNow).length;
   const proposed = (snap.drafts ?? []).filter((d) => d.kind === 'parts' && d.issue === i.id);
   const sig = JSON.stringify([i, snap.spaces, snap.sessions.filter((s) => named.has(s.sessionId)).map((s) => [s.sessionId, stateOf(s), label(s)]), [...isDoneOpen],
-    typingKey(isTyping), isSpacePick, isDeleting, [...isPickBusy], tidy, proposed.map((d) => d.id), runOpen === i.id, armed?.key, [...partMerging], runDraft.get(i.id)?.orch]);
+    typingKey(isTyping), isSpacePick, isDeleting, isDelClose, isClosing, isCloseBusy, goalAgentsOf(i).map((s) => [s.sessionId, s.up]), [...isPickBusy], tidy, proposed.map((d) => d.id), runOpen === i.id, armed?.key, [...partMerging], runDraft.get(i.id)?.orch]);
   const orchSel = act?.classList?.contains('gp-orch-in') && page.contains(act) ? [act.selectionStart, act.selectionEnd] : null; // typing to the orchestrator: kept across a redraw
   patch(page, sig, () => [
     el('div', { class: 'gp-top' },
@@ -5647,7 +5718,8 @@ function issueBlock(i, list, page = false) {
         ['Use space…', () => { isSpacePick = i.id; render(); }],
         [i.run?.on ? 'Run settings…' : 'Run…', () => openRun(i)],
         [i.phases?.length ? 'Add a phase' : 'Add phases', () => { isFold.delete(i.id); saveIsFold(); if (goalOpen !== i.id) openGoal(i.id); startTyping({ kind: 'phase-new', issue: i.id }); }],
-        ['Delete…', () => { isDeleting = i.id; render(); }, true],
+        goalAgentsOf(i).length ? ['Close agents…', () => { isClosing = i.id; isDeleting = null; render(); }] : null,
+        ['Delete…', () => { isDeleting = i.id; isDelClose = true; isClosing = null; render(); }, true],
       ]),
       iconBtn(PLUS, { class: 'btn icon is-add', title: 'Add a part', 'aria-label': `Add a part to ${i.title}`, onclick: () => { isFold.delete(i.id); saveIsFold(); startTyping({ kind: 'item', issue: i.id }); } }));
   const pick = isSpacePick === i.id ? el('div', { class: 'is-spacepick' }, (() => {
@@ -5657,10 +5729,28 @@ function issueBlock(i, list, page = false) {
     sel.onchange = async () => { isSpacePick = null; await isApi('link', { issue: i.id, space: sel.value || null }); render(); };
     return sel;
   })(), el('button', { class: 'btn quiet small', type: 'button', text: 'Cancel', onclick: () => { isSpacePick = null; render(); } })) : null;
-  const armedDel = isDeleting === i.id ? el('div', { class: 'is-confirm' }, el('span', { text: 'Delete the goal and its parts? Its space and agents stay.' }),
-    el('button', { class: 'btn small danger', type: 'button', text: 'Delete', onclick: async () => { isDeleting = null; await isApi('delete', { id: i.id }); render(); } }),
+  const mine = goalAgentsOf(i), mineUp = mine.filter((s) => s.up).length, mineWord = `${agentsWord(mine.length)}${mineUp ? ` (${mineUp} running)` : ''}`;
+  const armedDel = isDeleting === i.id ? el('div', { class: 'is-confirm' }, el('span', { text: mine.length ? 'Delete the goal and its parts?' : 'Delete the goal and its parts? Its space stays.' }),
+    mine.length ? el('label', { class: 'is-confirm-opt' }, el('input', { type: 'checkbox', checked: isDelClose, onchange: (e) => { isDelClose = e.target.checked; } }), `Also close its ${mineWord}`) : null,
+    el('button', { class: 'btn small danger', type: 'button', text: isCloseBusy === i.id ? 'Deleting…' : 'Delete', disabled: isCloseBusy === i.id, onclick: async () => {
+      const close = mine.length > 0 && isDelClose;
+      if (!close) { isDeleting = null; await isApi('delete', { id: i.id }); render(); return; }
+      isCloseBusy = i.id; render();
+      const r = await isApi('close', { issue: i.id, delete: true });
+      isCloseBusy = null; isDeleting = null;
+      if (r.ok) closedSay(r);
+      render(); } }),
     el('button', { class: 'btn quiet small', type: 'button', text: 'Cancel', onclick: () => { isDeleting = null; render(); } })) : null;
-  return el('section', { class: 'is-issue', 'data-done': i.allDone ? '' : null, 'data-paged': !page && goalOpen === i.id ? '' : null }, head, pick, armedDel,
+  const armedClose = isClosing === i.id && mine.length ? el('div', { class: 'is-confirm' },
+    el('span', { text: `Close its ${mineWord}? Running ones are stopped and all go off the board. Conversations are kept, and a worktree with work not pushed keeps its agent.` }),
+    el('button', { class: 'btn small danger', type: 'button', text: isCloseBusy === i.id ? 'Closing…' : 'Close', disabled: isCloseBusy === i.id, onclick: async () => {
+      isCloseBusy = i.id; render();
+      const r = await isApi('close', { issue: i.id });
+      isCloseBusy = null; isClosing = null;
+      if (r.ok) closedSay(r);
+      render(); } }),
+    el('button', { class: 'btn quiet small', type: 'button', text: 'Cancel', onclick: () => { isClosing = null; render(); } })) : null;
+  return el('section', { class: 'is-issue', 'data-done': i.allDone ? '' : null, 'data-paged': !page && goalOpen === i.id ? '' : null }, head, pick, armedDel, armedClose,
     // On its page: the notes and the files side by side, the notes taking the room.
     folded ? null : page ? el('div', { class: 'gp-context' }, notesRow(i, true),
       el('div', { class: 'gp-files' }, fileChips(i, null), el('button', { class: 'gp-drop', type: 'button', onclick: () => pickFiles(i.id, null), ...withFileDrop({}, i.id, null) },
@@ -5750,7 +5840,7 @@ function renderIssues() {
   const named = new Set(list.flatMap((x) => x.items.map((it) => it.sessionId).filter(Boolean)));
   const sig = JSON.stringify([list, snap.spaces, snap.sessions.filter((s) => named.has(s.sessionId)).map((s) => [s.sessionId, stateOf(s), label(s), s.gh?.pr?.checks, reqsOf(s.sessionId).length,
       followOf(s.sessionId)?.verdict ?? null]), goalOpen, Math.floor(snap.now / 60_000),
-    typingKey(isTyping), isSpacePick, isDeleting, [...isPickBusy]]);
+    typingKey(isTyping), isSpacePick, isDeleting, isDelClose, isClosing, isCloseBusy, list.map((i) => goalAgentsOf(i).map((s) => [s.sessionId, s.up])), [...isPickBusy]]);
   patch(pop, sig, () => [
     el('div', { class: 'gh-pop-h is-pop-h' }, el('h3', { text: 'Goals' }), el('span', { class: 'grow' }),
       iconBtn(PLUS, { class: 'btn icon', title: 'New goal', 'aria-label': 'New goal', onclick: () => startTyping({ kind: 'issue' }) }),
